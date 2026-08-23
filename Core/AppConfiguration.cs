@@ -20,6 +20,9 @@ namespace BtAudioMixer.Core
         public float PhoneVolume { get; set; } = 1.0f;
         public float SystemVolume { get; set; } = 1.0f;
         public bool AutoSwitchDefaultDevice { get; set; }
+        public string? MutePhoneHotKey { get; set; }
+        public string? MuteSystemHotKey { get; set; }
+        public string? StartMixerHotKey { get; set; }
 
         public static AppConfiguration Load(FileAppLogger logger)
         {

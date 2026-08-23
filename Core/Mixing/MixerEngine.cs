@@ -51,24 +51,32 @@ namespace BtAudioMixer.Core.Mixing
                 return;
             }
 
-            _phoneChannel = new CaptureChannel("phone", phoneSourceDevice, MixFormat, initialPhoneVolume,
-                _targetLatencyMs, _telemetry, _threadBooster, _logger);
-            _systemChannel = new CaptureChannel("system", systemSourceDevice, MixFormat, initialSystemVolume,
-                _targetLatencyMs, _telemetry, _threadBooster, _logger);
+            try
+            {
+                _phoneChannel = new CaptureChannel("phone", phoneSourceDevice, MixFormat, initialPhoneVolume,
+                    _targetLatencyMs, _telemetry, _threadBooster, _logger);
+                _systemChannel = new CaptureChannel("system", systemSourceDevice, MixFormat, initialSystemVolume,
+                    _targetLatencyMs, _telemetry, _threadBooster, _logger);
 
-            _mixer = new MixingSampleProvider(MixFormat) { ReadFully = true };
-            _mixer.AddMixerInput(_phoneChannel.Output);
-            _mixer.AddMixerInput(_systemChannel.Output);
+                _mixer = new MixingSampleProvider(MixFormat) { ReadFully = true };
+                _mixer.AddMixerInput(_phoneChannel.Output);
+                _mixer.AddMixerInput(_systemChannel.Output);
 
-            ISampleProvider finalChain = new SoftClipSampleProvider(_mixer);
+                ISampleProvider finalChain = new SoftClipSampleProvider(_mixer);
 
-            _outputPlayer = CreateWavePlayer(outputDevice, finalChain.ToWaveProvider());
+                _outputPlayer = CreateWavePlayer(outputDevice, finalChain.ToWaveProvider());
 
-            _phoneChannel.Start();
-            _systemChannel.Start();
-            _outputPlayer.Play();
+                _phoneChannel.Start();
+                _systemChannel.Start();
+                _outputPlayer.Play();
 
-            IsRunning = true;
+                IsRunning = true;
+            }
+            catch
+            {
+                ReleaseResources();
+                throw;
+            }
         }
 
         private IWavePlayer CreateWavePlayer(MMDevice device, IWaveProvider waveProvider)
@@ -95,6 +103,12 @@ namespace BtAudioMixer.Core.Mixing
                 return;
             }
 
+            ReleaseResources();
+            IsRunning = false;
+        }
+
+        private void ReleaseResources()
+        {
             try
             {
                 _outputPlayer?.Stop();
@@ -112,8 +126,6 @@ namespace BtAudioMixer.Core.Mixing
             _systemChannel?.Dispose();
             _systemChannel = null;
             _mixer = null;
-
-            IsRunning = false;
         }
 
         public void Dispose() => Stop();
