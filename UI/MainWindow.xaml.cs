@@ -4,10 +4,15 @@ using BtAudioMixer.Core.Devices;
 using BtAudioMixer.Core.Diagnostics;
 using BtAudioMixer.Core.Mixing;
 using BtAudioMixer.Core.Platform;
+using Microsoft.Win32;
+using NAudio.CoreAudioApi;
+using NAudio.Wave;
+using NAudio.Wave.SampleProviders;
 using System.Collections.ObjectModel;
 using System.ComponentModel;
 using System.Windows;
 using System.Windows.Input;
+using System.Windows.Threading;
 using Windows.Media.Audio;
 
 namespace BtAudioMixer.UI
@@ -40,6 +45,9 @@ namespace BtAudioMixer.UI
         private bool _isSystemMuted;
         private GlobalHotKeyManager? _hotKeyManager;
         private HotKeyAction? _pendingHotKeyCapture;
+        private readonly DispatcherTimer _meterTimer;
+        private bool _isTestToneOnPhonePlaying;
+        private bool _isTestToneOnSystemPlaying;
 
         public MainWindow()
         {
@@ -48,6 +56,7 @@ namespace BtAudioMixer.UI
             LogListBox.ItemsSource = _logEntries;
 
             _config = AppConfiguration.Load(_logger);
+            HealPendingDefaultDeviceRestore();
             _deviceRepository = new AudioDeviceRepository(_logger);
             _threadBooster = new MmcssThreadBooster(_logger);
             _telemetry = new LatencyTelemetry(_logger);
@@ -63,6 +72,11 @@ namespace BtAudioMixer.UI
             StartMixerHotKeyBox.Text = _config.StartMixerHotKey ?? "(none)";
 
             (_notifyIcon, _trayToggleMixItem) = CreateTrayIcon();
+
+            SystemEvents.SessionEnding += (_, _) => RestoreOriginalDefaultDevice();
+
+            _meterTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(80) };
+            _meterTimer.Tick += MeterTimer_Tick;
 
             PreviewKeyDown += Window_PreviewKeyDown;
 
@@ -146,6 +160,7 @@ namespace BtAudioMixer.UI
             SelectById(OutputCombo, renderDevices, _config.OutputDeviceId);
 
             ReportVirtualCableStatus(renderDevices);
+            UpdateDeviceConflictWarning();
 
             try
             {
@@ -168,6 +183,11 @@ namespace BtAudioMixer.UI
         {
             var cables = VirtualCableDetector.FindVirtualCables(renderDevices);
 
+            if (cables.Count > 0)
+            {
+                AutoAssignCables(cables);
+            }
+
             if (cables.Count == 0)
             {
                 Log("No virtual audio cable detected. You'll need one so the phone's audio has a silent device to land on " +
@@ -186,6 +206,24 @@ namespace BtAudioMixer.UI
             }
         }
 
+        private void AutoAssignCables(List<AudioDevice> cables)
+        {
+            if (string.IsNullOrEmpty(_config.PhoneSourceDeviceId))
+            {
+                PhoneSourceCombo.SelectedItem = cables[0];
+                _config.PhoneSourceDeviceId = cables[0].Id;
+                Log($"Auto-selected '{cables[0].Name}' for 'Phone lands on'.");
+            }
+
+            if (string.IsNullOrEmpty(_config.SystemSourceDeviceId) && cables.Count > 1)
+            {
+                var systemCable = cables.First(c => c.Id != (PhoneSourceCombo.SelectedItem as AudioDevice)?.Id);
+                SystemSourceCombo.SelectedItem = systemCable;
+                _config.SystemSourceDeviceId = systemCable.Id;
+                Log($"Auto-selected '{systemCable.Name}' for 'System audio device'.");
+            }
+        }
+
         private void ApplySavedAutoSwitchSetting()
         {
             _suppressAutoSwitchEvents = true;
@@ -199,6 +237,36 @@ namespace BtAudioMixer.UI
             {
                 TrySwitchDefaultDevice(phoneSource);
             }
+
+            UpdateDeviceConflictWarning();
+        }
+
+        private void SystemSourceCombo_SelectionChanged(object sender, System.Windows.Controls.SelectionChangedEventArgs e) => UpdateDeviceConflictWarning();
+
+        private void OutputCombo_SelectionChanged(object sender, System.Windows.Controls.SelectionChangedEventArgs e) => UpdateDeviceConflictWarning();
+
+        private void UpdateDeviceConflictWarning()
+        {
+            var phone = PhoneSourceCombo.SelectedItem as AudioDevice;
+            var system = SystemSourceCombo.SelectedItem as AudioDevice;
+            var output = OutputCombo.SelectedItem as AudioDevice;
+
+            string? warning = null;
+            if (phone is not null && phone.Id == output?.Id)
+            {
+                warning = "'Phone lands on' and 'Output' are the same device — loopback-capturing a device you're also rendering to will fail or conflict. Pick your real earbuds for Output.";
+            }
+            else if (system is not null && system.Id == output?.Id)
+            {
+                warning = "'System audio device' and 'Output' are the same device — loopback-capturing a device you're also rendering to will fail or conflict. Pick your real earbuds for Output.";
+            }
+            else if (phone is not null && phone.Id == system?.Id)
+            {
+                warning = "'Phone lands on' and 'System audio device' are the same device — both channels will capture the same audio instead of being separated. Use two different virtual cables.";
+            }
+
+            DeviceConflictWarningText.Text = warning ?? string.Empty;
+            DeviceConflictWarningText.Visibility = warning is null ? Visibility.Collapsed : Visibility.Visible;
         }
 
         private void AutoSwitchDefaultDeviceCheckBox_Checked(object sender, RoutedEventArgs e)
@@ -251,7 +319,13 @@ namespace BtAudioMixer.UI
         {
             try
             {
-                _originalDefaultDeviceId ??= _deviceRepository.GetDefaultDeviceId();
+                if (_originalDefaultDeviceId is null)
+                {
+                    _originalDefaultDeviceId = _deviceRepository.GetDefaultDeviceId();
+                    _config.PendingDefaultDeviceRestoreId = _originalDefaultDeviceId;
+                    _config.Save(_logger);
+                }
+
                 if (_originalDefaultDeviceId == device.Id)
                 {
                     return;
@@ -285,6 +359,31 @@ namespace BtAudioMixer.UI
             finally
             {
                 _originalDefaultDeviceId = null;
+                _config.PendingDefaultDeviceRestoreId = null;
+                _config.Save(_logger);
+            }
+        }
+
+        private void HealPendingDefaultDeviceRestore()
+        {
+            if (_config.PendingDefaultDeviceRestoreId is null)
+            {
+                return;
+            }
+
+            try
+            {
+                DefaultAudioDeviceSwitcher.SetDefaultDevice(_config.PendingDefaultDeviceRestoreId);
+                Log("Restored the Windows default playback device left switched from a previous session that didn't close cleanly.");
+            }
+            catch (Exception ex)
+            {
+                Log($"Could not restore the leftover default playback device from a previous session: {ex.Message}", LogLevel.Warning);
+            }
+            finally
+            {
+                _config.PendingDefaultDeviceRestoreId = null;
+                _config.Save(_logger);
             }
         }
 
@@ -405,6 +504,7 @@ namespace BtAudioMixer.UI
                 UpdatePhoneStatusDisplay();
                 ApplyPhoneVolume();
                 ApplySystemVolume();
+                _meterTimer.Start();
 
                 if (_config.AutoSwitchDefaultDevice)
                 {
@@ -427,6 +527,9 @@ namespace BtAudioMixer.UI
             MixerStatusDot.Fill = System.Windows.Media.Brushes.Gray;
             MixerStatusText.Text = "Stopped";
             SetAudioSourceControlsEnabled(true);
+            _meterTimer.Stop();
+            PhoneLevelMeter.Value = 0;
+            SystemLevelMeter.Value = 0;
 
             if (_originalDefaultDeviceId is not null && _btManager.IsConnected)
             {
@@ -485,6 +588,67 @@ namespace BtAudioMixer.UI
             _isSystemMuted = MuteSystemCheckBox.IsChecked == true;
             ApplySystemVolume();
             Log(_isSystemMuted ? "System audio muted." : "System audio unmuted.");
+        }
+
+        private void MeterTimer_Tick(object? sender, EventArgs e)
+        {
+            PhoneLevelMeter.Value = _mixer.PhonePeakLevel;
+            SystemLevelMeter.Value = _mixer.SystemPeakLevel;
+        }
+
+        private async void TestPhoneButton_Click(object sender, RoutedEventArgs e)
+        {
+            if (_isTestToneOnPhonePlaying)
+            {
+                return;
+            }
+
+            await PlayTestToneAsync(PhoneSourceCombo.SelectedItem as AudioDevice, "phone-source", TestPhoneButton,
+                v => _isTestToneOnPhonePlaying = v);
+        }
+
+        private async void TestSystemButton_Click(object sender, RoutedEventArgs e)
+        {
+            if (_isTestToneOnSystemPlaying)
+            {
+                return;
+            }
+
+            await PlayTestToneAsync(SystemSourceCombo.SelectedItem as AudioDevice, "system-source", TestSystemButton,
+                v => _isTestToneOnSystemPlaying = v);
+        }
+
+        private async System.Threading.Tasks.Task PlayTestToneAsync(AudioDevice? device, string label, System.Windows.Controls.Button button, Action<bool> setPlaying)
+        {
+            if (device is null)
+            {
+                Log($"Select a {label} device first.");
+                return;
+            }
+
+            setPlaying(true);
+            button.IsEnabled = false;
+            try
+            {
+                var mmDevice = _deviceRepository.GetDevice(device.Id);
+                var tone = new SignalGenerator(48000, 2) { Type = SignalGeneratorType.Sin, Frequency = 440, Gain = 0.2 };
+                var limitedTone = new OffsetSampleProvider(tone) { Take = TimeSpan.FromSeconds(1.5) };
+                using var player = new WasapiOut(mmDevice, AudioClientShareMode.Shared, useEventSync: false, latency: 100);
+                player.Init(limitedTone.ToWaveProvider());
+                player.Play();
+                Log($"Playing a 1.5s test tone to '{device.Name}'" + (_mixer.IsRunning ? " — you should hear it through your output if this channel is wired correctly." : ".") );
+                await System.Threading.Tasks.Task.Delay(1600);
+                player.Stop();
+            }
+            catch (Exception ex)
+            {
+                Log($"Could not play a test tone to '{device.Name}': {ex.Message}", LogLevel.Warning);
+            }
+            finally
+            {
+                setPlaying(false);
+                button.IsEnabled = true;
+            }
         }
 
         private void InitializeHotKeys()
@@ -548,6 +712,7 @@ namespace BtAudioMixer.UI
             _hotKeyManager?.Unregister((int)action);
             SetHotKeyConfig(action, null);
             GetHotKeyTextBox(action).Text = "(none)";
+            _config.Save(_logger);
             Log($"Cleared the '{action}' shortcut.");
         }
 
@@ -595,6 +760,7 @@ namespace BtAudioMixer.UI
 
             SetHotKeyConfig(action, binding);
             GetHotKeyTextBox(action).Text = binding;
+            _config.Save(_logger);
             Log($"'{action}' shortcut set to {binding}.");
         }
 

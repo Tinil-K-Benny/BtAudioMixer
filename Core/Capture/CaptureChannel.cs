@@ -1,5 +1,6 @@
 using BtAudioMixer.Core.Buffering;
 using BtAudioMixer.Core.Diagnostics;
+using BtAudioMixer.Core.Mixing;
 using BtAudioMixer.Core.Output;
 using BtAudioMixer.Core.Platform;
 using NAudio.CoreAudioApi;
@@ -19,9 +20,11 @@ namespace BtAudioMixer.Core.Capture
         private WasapiLoopbackCapture? _capture;
         private SpscRingBuffer? _ringBuffer;
         private VolumeSampleProvider? _volumeProvider;
+        private PeakMeterSampleProvider? _meterProvider;
 
         public string ChannelId { get; }
         public ISampleProvider Output { get; private set; } = null!;
+        public float PeakLevel => _meterProvider?.PeakLevel ?? 0f;
 
         public float Volume
         {
@@ -79,7 +82,8 @@ namespace BtAudioMixer.Core.Capture
             {
                 Volume = Math.Clamp(initialVolume, 0f, 2f)
             };
-            Output = _volumeProvider;
+            _meterProvider = new PeakMeterSampleProvider(_volumeProvider);
+            Output = _meterProvider;
 
             _capture.DataAvailable += OnDataAvailable;
             _capture.RecordingStopped += OnRecordingStopped;

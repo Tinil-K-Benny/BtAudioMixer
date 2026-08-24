@@ -35,6 +35,9 @@ namespace BtAudioMixer.Core.Mixing
             set { if (_systemChannel is not null) _systemChannel.Volume = value; }
         }
 
+        public float PhonePeakLevel => _phoneChannel?.PeakLevel ?? 0f;
+        public float SystemPeakLevel => _systemChannel?.PeakLevel ?? 0f;
+
         public MixerEngine(LatencyTelemetry telemetry, MmcssThreadBooster threadBooster, FileAppLogger logger, int targetLatencyMs = 40)
         {
             _telemetry = telemetry;

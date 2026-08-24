@@ -1,10 +1,14 @@
+using NAudio.CoreAudioApi;
 using System.Diagnostics;
+using System.Net.Http;
 
 namespace BtAudioMixer.Installer
 {
     internal static class Program
     {
         private const string AppFolderName = "BtAudioMixer";
+        private const string VbCableDownloadUrl = "https://download.vb-audio.com/Download_CABLE/VBCABLE_Driver_Pack45.zip";
+        private static readonly string[] CableNameKeywords = { "cable", "virtual audio cable" };
 
         [STAThread]
         private static void Main(string[] args)
@@ -65,6 +69,85 @@ namespace BtAudioMixer.Installer
 
             RunPowerShellScript(scriptPath,
                 $"-ExeDir \"{installDir}\" -MakeAppxPath \"{makeAppx}\" -SignToolPath \"{signTool}\"");
+
+            EnsureVirtualCable();
+        }
+
+        private static void EnsureVirtualCable()
+        {
+            if (HasVirtualCable())
+            {
+                return;
+            }
+
+            var result = System.Windows.Forms.MessageBox.Show(
+                "Bluetooth Audio Mixer needs a virtual audio cable so the phone's audio has somewhere silent to land — " +
+                "none was detected on this PC.\n\n" +
+                "Download and run VB-CABLE's installer now? It's free, from vb-audio.com, and opens its own setup window " +
+                "so you can review and accept their license yourself.",
+                "Virtual Audio Cable Needed",
+                System.Windows.Forms.MessageBoxButtons.YesNo,
+                System.Windows.Forms.MessageBoxIcon.Question);
+
+            if (result != System.Windows.Forms.DialogResult.Yes)
+            {
+                return;
+            }
+
+            try
+            {
+                string zipPath = Path.Combine(Path.GetTempPath(), "VBCABLE_Driver_Pack.zip");
+                string extractDir = Path.Combine(Path.GetTempPath(), "VBCABLE_Driver_Pack");
+
+                using (var http = new HttpClient())
+                using (var stream = http.GetStreamAsync(VbCableDownloadUrl).GetAwaiter().GetResult())
+                using (var fileStream = File.Create(zipPath))
+                {
+                    stream.CopyTo(fileStream);
+                }
+
+                if (Directory.Exists(extractDir))
+                {
+                    Directory.Delete(extractDir, recursive: true);
+                }
+
+                System.IO.Compression.ZipFile.ExtractToDirectory(zipPath, extractDir);
+
+                string? setupExe = Directory.GetFiles(extractDir, "VBCABLE_Setup_x64.exe", SearchOption.AllDirectories).FirstOrDefault()
+                    ?? Directory.GetFiles(extractDir, "VBCABLE_Setup.exe", SearchOption.AllDirectories).FirstOrDefault();
+
+                if (setupExe is null)
+                {
+                    throw new InvalidOperationException("VB-CABLE's installer executable wasn't found inside the downloaded package.");
+                }
+
+                using var process = Process.Start(new ProcessStartInfo(setupExe) { UseShellExecute = true })
+                    ?? throw new InvalidOperationException("Could not start the VB-CABLE installer.");
+                process.WaitForExit();
+            }
+            catch (Exception ex)
+            {
+                System.Windows.Forms.MessageBox.Show(
+                    $"Could not download or run the VB-CABLE installer automatically:\n\n{ex.Message}\n\n" +
+                    "You can install one yourself later from vb-audio.com/Cable.",
+                    "Virtual Cable Setup Failed",
+                    System.Windows.Forms.MessageBoxButtons.OK,
+                    System.Windows.Forms.MessageBoxIcon.Warning);
+            }
+        }
+
+        private static bool HasVirtualCable()
+        {
+            using var enumerator = new MMDeviceEnumerator();
+            foreach (var device in enumerator.EnumerateAudioEndPoints(DataFlow.Render, DeviceState.Active))
+            {
+                if (CableNameKeywords.Any(k => device.FriendlyName.Contains(k, StringComparison.OrdinalIgnoreCase)))
+                {
+                    return true;
+                }
+            }
+
+            return false;
         }
 
         private static void RunUninstall(string installDir)
