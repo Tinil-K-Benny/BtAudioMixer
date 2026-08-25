@@ -22,6 +22,9 @@ TestResults/
 BtAudioMixer-Setup.zip
 RELEASE_NOTES_DRAFT.md
 
+# Local planning notes, not published
+ROADMAP.md
+
 # Sparse Package generated files
 SparsePackage/_build/
 *.msix

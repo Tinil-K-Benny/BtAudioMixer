@@ -17,6 +17,7 @@ namespace BtAudioMixer.Core.Bluetooth
         }
 
         public bool IsConnected => _connection is not null;
+        public AudioPlaybackConnectionState? CurrentState => _connection?.State;
 
         public static async Task<IReadOnlyList<DeviceInformation>> ListCandidateDevicesAsync()
         {

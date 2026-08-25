@@ -48,6 +48,7 @@ namespace BtAudioMixer.UI
         private readonly DispatcherTimer _meterTimer;
         private bool _isTestToneOnPhonePlaying;
         private bool _isTestToneOnSystemPlaying;
+        private bool _phoneWasOpened;
 
         public MainWindow()
         {
@@ -406,6 +407,7 @@ namespace BtAudioMixer.UI
 
             try
             {
+                _phoneWasOpened = false;
                 await _btManager.ConnectAsync(device.Id);
                 _config.PhoneBluetoothDeviceId = device.Id;
                 UpdatePhoneStatusDisplay();
@@ -424,6 +426,7 @@ namespace BtAudioMixer.UI
                 StopMixing();
             }
 
+            _phoneWasOpened = false;
             _btManager.Disconnect();
             UpdatePhoneStatusDisplay();
             Log("Phone disconnected.");
@@ -432,7 +435,30 @@ namespace BtAudioMixer.UI
         private void OnPhoneStateChanged(AudioPlaybackConnectionState state)
         {
             Log($"Phone connection state: {state}");
+
+            if (state == AudioPlaybackConnectionState.Opened)
+            {
+                _phoneWasOpened = true;
+            }
+            else if (_phoneWasOpened)
+            {
+                HandleUnexpectedPhoneDisconnect();
+            }
+
             UpdatePhoneStatusDisplay();
+        }
+
+        private void HandleUnexpectedPhoneDisconnect()
+        {
+            _phoneWasOpened = false;
+            Log("Phone connection dropped unexpectedly — closing it on this side too.", LogLevel.Warning);
+
+            if (_mixer.IsRunning)
+            {
+                StopMixing();
+            }
+
+            _btManager.Disconnect();
         }
 
         private void UpdatePhoneStatusDisplay()
@@ -594,6 +620,12 @@ namespace BtAudioMixer.UI
         {
             PhoneLevelMeter.Value = _mixer.PhonePeakLevel;
             SystemLevelMeter.Value = _mixer.SystemPeakLevel;
+
+            if (_phoneWasOpened && _btManager.IsConnected && _btManager.CurrentState != AudioPlaybackConnectionState.Opened)
+            {
+                HandleUnexpectedPhoneDisconnect();
+                UpdatePhoneStatusDisplay();
+            }
         }
 
         private async void TestPhoneButton_Click(object sender, RoutedEventArgs e)
