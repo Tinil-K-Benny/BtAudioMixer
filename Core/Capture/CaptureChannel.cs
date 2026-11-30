@@ -11,7 +11,9 @@ namespace BtAudioMixer.Core.Capture
 {
     public sealed class CaptureChannel : IDisposable
     {
-        private const int RingBufferSafetyMarginMs = 20;
+        // The ring buffer drops its oldest audio when full, so its size is the worst-case delay it adds
+        // (clock drift between capture and output devices fills it up over time).
+        private const int RingBufferSafetyMarginMs = 15;
 
         private readonly MMDevice _device;
         private readonly LatencyTelemetry _telemetry;
@@ -56,21 +58,18 @@ namespace BtAudioMixer.Core.Capture
 
             var captureFormat = _capture.WaveFormat;
 
-            int devicePeriodMs = targetLatencyMs;
+            int devicePeriodMs = 10;
             try
             {
-                int deviceDefaultPeriodMs = (int)(device.AudioClient.DefaultDevicePeriod / 10000);
-                if (deviceDefaultPeriodMs > devicePeriodMs)
-                {
-                    devicePeriodMs = deviceDefaultPeriodMs;
-                }
+                devicePeriodMs = Math.Max(1, (int)(device.AudioClient.DefaultDevicePeriod / 10000));
             }
             catch (Exception ex)
             {
                 _logger.LogWarning("CaptureChannel", $"Could not query device period for '{device.FriendlyName}': {ex.Message}.");
             }
 
-            int ringBufferMs = Math.Max(devicePeriodMs + RingBufferSafetyMarginMs, devicePeriodMs * 3);
+            // Room for one output buffer + one capture packet + jitter. Was max(40+20, 40*3) = 120 ms.
+            int ringBufferMs = targetLatencyMs + devicePeriodMs + RingBufferSafetyMarginMs;
             int ringBufferCapacityBytes = captureFormat.AverageBytesPerSecond * ringBufferMs / 1000;
             _ringBuffer = new SpscRingBuffer(ringBufferCapacityBytes);
 
@@ -93,6 +92,7 @@ namespace BtAudioMixer.Core.Capture
 
         private void OnDataAvailable(object? sender, WaveInEventArgs e)
         {
+            _threadBooster.BoostCurrentThread(); // capture thread too, so it isn't starved and overruns
             if (e.BytesRecorded <= 0 || _ringBuffer is null)
             {
                 return;

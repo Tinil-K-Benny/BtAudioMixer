@@ -2,7 +2,6 @@ using BtAudioMixer.Core.Buffering;
 using BtAudioMixer.Core.Diagnostics;
 using BtAudioMixer.Core.Platform;
 using NAudio.Wave;
-using System.Threading;
 
 namespace BtAudioMixer.Core.Capture
 {
@@ -12,7 +11,6 @@ namespace BtAudioMixer.Core.Capture
         private readonly LatencyTelemetry _telemetry;
         private readonly string _channelId;
         private readonly MmcssThreadBooster _threadBooster;
-        private int _threadBoostAttempted;
 
         public RingBufferWaveProvider(
             SpscRingBuffer ringBuffer,
@@ -32,10 +30,7 @@ namespace BtAudioMixer.Core.Capture
 
         public int Read(byte[] buffer, int offset, int count)
         {
-            if (Interlocked.CompareExchange(ref _threadBoostAttempted, 1, 0) == 0)
-            {
-                _threadBooster.TryBoostCurrentThread();
-            }
+            _threadBooster.BoostCurrentThread();
 
             int bytesRead = _ringBuffer.Read(buffer, offset, count);
 

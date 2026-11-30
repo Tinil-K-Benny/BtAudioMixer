@@ -1,4 +1,4 @@
-[CmdletBinding()]
+﻿[CmdletBinding()]
 param(
     [string]$ExeDir,
     [string]$MakeAppxPath,
@@ -19,7 +19,7 @@ $scriptDir  = $PSScriptRoot
 $projectDir = Split-Path $scriptDir -Parent
 
 if (-not $ExeDir) {
-    $ExeDir = Join-Path $projectDir "bin\Debug\net8.0-windows10.0.19041.0"
+    $ExeDir = Join-Path $projectDir "bin\Debug\net10.0-windows10.0.19041.0"
 }
 
 $ExeDir = [IO.Path]::GetFullPath($ExeDir)
@@ -65,49 +65,87 @@ $signTool = if ($SignToolPath -and (Test-Path $SignToolPath)) { $SignToolPath } 
 
 Write-Host "Using SDK tools from: $(Split-Path $makeAppx -Parent)" -ForegroundColor Cyan
 
+# Signing certificate: fresh and single-use on every run.
+#  - Only its PUBLIC half stays on the PC, in LocalMachine\TrustedPeople: trusted for app packages only,
+#    never in Root (which would make Windows trust it for everything).
+#  - The private key and the .pfx are deleted right after signing, so nothing can sign with it later.
 $certSubject = "CN=BtAudioMixer"
-$existingCert = Get-ChildItem Cert:\LocalMachine\My |
-                Where-Object { $_.Subject -eq $certSubject } |
-                Sort-Object NotAfter -Descending |
-                Select-Object -First 1
 
-if ($existingCert -and $existingCert.NotAfter -gt (Get-Date).AddDays(30)) {
-    Write-Host "Reusing existing certificate (thumbprint: $($existingCert.Thumbprint), expires: $($existingCert.NotAfter.ToString('yyyy-MM-dd')))" -ForegroundColor Green
-    $cert = $existingCert
-} else {
-    Write-Host "Creating new self-signed certificate..." -ForegroundColor Yellow
-    $cert = New-SelfSignedCertificate `
-        -Subject        $certSubject `
-        -CertStoreLocation "Cert:\LocalMachine\My" `
-        -Type           CodeSigningCert `
-        -KeyUsage       DigitalSignature `
-        -HashAlgorithm  SHA256 `
-        -NotAfter       (Get-Date).AddYears(5)
-    Write-Host "Certificate created (thumbprint: $($cert.Thumbprint))" -ForegroundColor Green
+function Remove-BtAudioMixerCerts {
+    # Delete private keys first (older versions of this script left them in LocalMachine\My).
+    foreach ($c in @(Get-ChildItem Cert:\LocalMachine\My | Where-Object { $_.Subject -eq $certSubject })) {
+        Remove-Item -Path "Cert:\LocalMachine\My\$($c.Thumbprint)" -DeleteKey
+    }
+    foreach ($store in @("Root", "TrustedPeople", "My")) {
+        $s = [System.Security.Cryptography.X509Certificates.X509Store]::new(
+                 $store, [System.Security.Cryptography.X509Certificates.StoreLocation]::LocalMachine)
+        $s.Open([System.Security.Cryptography.X509Certificates.OpenFlags]::ReadWrite)
+        foreach ($c in @($s.Certificates | Where-Object { $_.Subject -eq $certSubject })) {
+            $s.Remove($c)
+            Write-Host "Removed old cert from LocalMachine\$store ($($c.Thumbprint))" -ForegroundColor Gray
+        }
+        $s.Close()
+    }
 }
+
+Remove-BtAudioMixerCerts
+
+Write-Host "Creating single-use signing certificate..." -ForegroundColor Yellow
+$cert = New-SelfSignedCertificate `
+    -Subject        $certSubject `
+    -CertStoreLocation "Cert:\LocalMachine\My" `
+    -Type           CodeSigningCert `
+    -KeyUsage       DigitalSignature `
+    -HashAlgorithm  SHA256 `
+    -NotAfter       (Get-Date).AddYears(5)
 
 $certPwd = [securestring]::new()
 Export-PfxCertificate -Cert $cert -FilePath $pfxPath -Password $certPwd | Out-Null
 
-foreach ($store in @("TrustedPeople", "Root")) {
-    $s = [System.Security.Cryptography.X509Certificates.X509Store]::new(
-             $store,
-             [System.Security.Cryptography.X509Certificates.StoreLocation]::LocalMachine)
-    $s.Open([System.Security.Cryptography.X509Certificates.OpenFlags]::ReadWrite)
-    $s.Add($cert)
-    $s.Close()
-    Write-Host "Trusted cert in LocalMachine\$store" -ForegroundColor Gray
+$publicOnly = [System.Security.Cryptography.X509Certificates.X509Certificate2]::new($cert.RawData)
+$s = [System.Security.Cryptography.X509Certificates.X509Store]::new(
+         "TrustedPeople", [System.Security.Cryptography.X509Certificates.StoreLocation]::LocalMachine)
+$s.Open([System.Security.Cryptography.X509Certificates.OpenFlags]::ReadWrite)
+$s.Add($publicOnly)
+$s.Close()
+Write-Host "Trusted public cert in LocalMachine\TrustedPeople (packages only)" -ForegroundColor Gray
+
+# resources.pri lets Windows pick the sized/unplated taskbar + Start icons (Square44x44Logo.targetsize-*).
+# Optional: without makepri the package still works, just with the plain 44x44 logo on a coloured plate.
+try {
+    # The installer bundles makepri.exe next to makeappx.exe; developers fall back to the Windows SDK.
+    $makePri = Join-Path (Split-Path $makeAppx -Parent) "makepri.exe"
+    if (-not (Test-Path $makePri)) { $makePri = Find-SdkTool "makepri.exe" }
+    $priConfig = Join-Path $env:TEMP "BtAudioMixer-priconfig.xml"
+    & $makePri createconfig /cf $priConfig /dq en-US /o 2>&1 | Out-Null
+    & $makePri new /pr $workDir /cf $priConfig /mn $manifestDst /of (Join-Path $workDir "resources.pri") /o 2>&1 | Write-Host
+    if ($LASTEXITCODE -ne 0) { throw "MakePri failed (exit $LASTEXITCODE)." }
+} catch {
+    Write-Host "Skipping resources.pri: $($_.Exception.Message)" -ForegroundColor Yellow
 }
 
-Write-Host "`nPacking manifest into .msix..." -ForegroundColor Cyan
-if (Test-Path $msixPath) { Remove-Item $msixPath -Force }
+$pfxTemp = $pfxPath
+try {
+    Write-Host "`nPacking manifest into .msix..." -ForegroundColor Cyan
+    if (Test-Path $msixPath) { Remove-Item $msixPath -Force }
 
-& $makeAppx pack /d $workDir /p $msixPath /nv 2>&1 | Write-Host
-if ($LASTEXITCODE -ne 0) { throw "MakeAppx failed (exit $LASTEXITCODE)." }
+    # The .pfx sits in $workDir, so keep it out of the package.
+    $pfxTemp = Join-Path $env:TEMP "BtAudioMixer-$([guid]::NewGuid()).pfx"
+    Move-Item $pfxPath $pfxTemp -Force
 
-Write-Host "Signing .msix..." -ForegroundColor Cyan
-& $signTool sign /fd SHA256 /a /f $pfxPath $msixPath 2>&1 | Write-Host
-if ($LASTEXITCODE -ne 0) { throw "SignTool failed (exit $LASTEXITCODE)." }
+    & $makeAppx pack /d $workDir /p $msixPath /nv 2>&1 | Write-Host
+    if ($LASTEXITCODE -ne 0) { throw "MakeAppx failed (exit $LASTEXITCODE)." }
+
+    Write-Host "Signing .msix..." -ForegroundColor Cyan
+    & $signTool sign /fd SHA256 /a /f $pfxTemp $msixPath 2>&1 | Write-Host
+    if ($LASTEXITCODE -ne 0) { throw "SignTool failed (exit $LASTEXITCODE)." }
+}
+finally {
+    # Destroy the signing key whether or not signing worked.
+    Remove-Item $pfxPath, $pfxTemp -Force -ErrorAction SilentlyContinue
+    Remove-Item "Cert:\LocalMachine\My\$($cert.Thumbprint)" -DeleteKey -ErrorAction SilentlyContinue
+    Write-Host "Signing key deleted." -ForegroundColor Gray
+}
 
 $pkgName = "BtAudioMixer.SparsePackage"
 $existing = Get-AppxPackage -Name $pkgName -ErrorAction SilentlyContinue

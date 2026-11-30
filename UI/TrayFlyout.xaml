@@ -1,0 +1,66 @@
+<Window x:Class="BtAudioMixer.UI.TrayFlyout"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Bluetooth Audio Mixer quick controls"
+        Width="376" SizeToContent="Height"
+        WindowStyle="None" AllowsTransparency="True" Background="Transparent" ResizeMode="NoResize"
+        ShowInTaskbar="False" Topmost="True"
+        FontFamily="{StaticResource UiFont}" FontSize="13" Foreground="{StaticResource Text}"
+        UseLayoutRounding="True" TextOptions.TextFormattingMode="Display">
+    <!-- 8px margin leaves room for the shadow inside the transparent window. -->
+    <Border Margin="8" Background="{StaticResource Surface}" BorderBrush="#2A2F38" BorderThickness="1" CornerRadius="12" Padding="18">
+        <Border.Effect>
+            <DropShadowEffect BlurRadius="20" ShadowDepth="3" Opacity="0.45" Color="Black"/>
+        </Border.Effect>
+        <StackPanel>
+            <DockPanel>
+                <Button x:Name="OpenButton" DockPanel.Dock="Right" Style="{StaticResource BtnGhost}" Width="44" Height="44"
+                        AutomationProperties.Name="Open the full window" ToolTip="Open the full window">
+                    <Path Width="16" Height="16" Stretch="Uniform" Stroke="{StaticResource Text2}" StrokeThickness="2"
+                          StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"
+                          Data="M14,4 H20 V10 M20,4 L12,12 M10,5 H5 A1,1 0 0 0 4,6 V19 A1,1 0 0 0 5,20 H18 A1,1 0 0 0 19,19 V14"/>
+                </Button>
+                <Ellipse x:Name="StatusDot" Width="10" Height="10" Fill="{StaticResource Dim}" VerticalAlignment="Center"/>
+                <StackPanel Margin="10,0,0,0" VerticalAlignment="Center">
+                    <TextBlock x:Name="StatusTitle" Text="Not mixing" FontFamily="{StaticResource DisplayFont}" FontSize="15" FontWeight="SemiBold"/>
+                    <TextBlock x:Name="StatusSubtitle" Text="No phone connected" FontSize="12" Foreground="{StaticResource Muted}"
+                               TextTrimming="CharacterEllipsis" Margin="0,2,0,0"/>
+                </StackPanel>
+            </DockPanel>
+
+            <!-- Phone -->
+            <DockPanel Margin="0,18,0,6">
+                <TextBlock x:Name="PhonePercent" DockPanel.Dock="Right" Text="100%" Foreground="{StaticResource Text2}"/>
+                <Rectangle Width="8" Height="8" RadiusX="2" RadiusY="2" Fill="{StaticResource PhoneAccent}" VerticalAlignment="Center"/>
+                <TextBlock Text="Phone" FontWeight="SemiBold" Margin="8,0,0,0"/>
+            </DockPanel>
+            <DockPanel>
+                <CheckBox x:Name="PhoneMute" Style="{StaticResource MuteToggle}" Height="40" AutomationProperties.Name="Mute phone" ToolTip="Mute phone"/>
+                <Slider x:Name="PhoneSlider" Minimum="0" Maximum="1.5" SmallChange="0.01" LargeChange="0.1" Margin="12,0,0,0"
+                        Foreground="{StaticResource PhoneAccent}" AutomationProperties.Name="Phone volume" VerticalAlignment="Center"/>
+            </DockPanel>
+
+            <!-- PC audio -->
+            <DockPanel Margin="0,16,0,6">
+                <TextBlock x:Name="SystemPercent" DockPanel.Dock="Right" Text="100%" Foreground="{StaticResource Text2}"/>
+                <Rectangle Width="8" Height="8" RadiusX="2" RadiusY="2" Fill="{StaticResource PcAccent}" VerticalAlignment="Center"/>
+                <TextBlock Text="PC audio" FontWeight="SemiBold" Margin="8,0,0,0"/>
+            </DockPanel>
+            <DockPanel>
+                <CheckBox x:Name="SystemMute" Style="{StaticResource MuteToggle}" Height="40" AutomationProperties.Name="Mute PC audio" ToolTip="Mute PC audio"/>
+                <Slider x:Name="SystemSlider" Minimum="0" Maximum="1.5" SmallChange="0.01" LargeChange="0.1" Margin="12,0,0,0"
+                        Foreground="{StaticResource PcAccent}" AutomationProperties.Name="PC audio volume" VerticalAlignment="Center"/>
+            </DockPanel>
+
+            <Button x:Name="StartStopButton" Style="{StaticResource BtnPrimary}" Margin="0,20,0,0" HorizontalAlignment="Stretch">
+                <TextBlock x:Name="StartStopText" Text="Start mixing"/>
+            </Button>
+
+            <DockPanel Margin="0,12,0,0">
+                <Button x:Name="QuitButton" DockPanel.Dock="Right" Style="{StaticResource BtnGhost}" Height="28" Padding="8,0" Content="Quit"
+                        ToolTip="Quit and restore your audio devices"/>
+                <TextBlock Text="Esc or click away to close" FontSize="12" Foreground="{StaticResource Dim}" VerticalAlignment="Center"/>
+            </DockPanel>
+        </StackPanel>
+    </Border>
+</Window>

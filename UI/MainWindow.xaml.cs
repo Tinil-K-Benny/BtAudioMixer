@@ -25,8 +25,14 @@ namespace BtAudioMixer.UI
         {
             MutePhone = 1,
             MuteSystem = 2,
-            StartMixer = 3
+            StartMixer = 3,
+            PhoneVolumeUp = 4,
+            PhoneVolumeDown = 5,
+            SystemVolumeUp = 6,
+            SystemVolumeDown = 7
         }
+
+        private const double VolumeHotKeyStep = 0.05;
 
         private readonly FileAppLogger _logger = new();
         private readonly AudioDeviceRepository _deviceRepository;
@@ -39,6 +45,8 @@ namespace BtAudioMixer.UI
         private readonly System.Windows.Forms.ToolStripMenuItem _trayToggleMixItem;
         private readonly ObservableCollection<LogEntry> _logEntries = new();
         private bool _isExiting;
+        private bool _shownStillRunningTip;
+        private List<BtDeviceItem> _phones = new();
         private bool _suppressAutoSwitchEvents;
         private string? _originalDefaultDeviceId;
         private bool _isPhoneMuted;
@@ -49,6 +57,7 @@ namespace BtAudioMixer.UI
         private bool _isTestToneOnPhonePlaying;
         private bool _isTestToneOnSystemPlaying;
         private bool _phoneWasOpened;
+        private bool _suppressSettingsEvents;
 
         public MainWindow()
         {
@@ -58,6 +67,7 @@ namespace BtAudioMixer.UI
 
             _config = AppConfiguration.Load(_logger);
             HealPendingDefaultDeviceRestore();
+            HealStartupRegistration();
             _deviceRepository = new AudioDeviceRepository(_logger);
             _threadBooster = new MmcssThreadBooster(_logger);
             _telemetry = new LatencyTelemetry(_logger);
@@ -68,9 +78,14 @@ namespace BtAudioMixer.UI
 
             PhoneVolumeSlider.Value = _config.PhoneVolume;
             SystemVolumeSlider.Value = _config.SystemVolume;
-            MutePhoneHotKeyBox.Text = _config.MutePhoneHotKey ?? "(none)";
-            MuteSystemHotKeyBox.Text = _config.MuteSystemHotKey ?? "(none)";
-            StartMixerHotKeyBox.Text = _config.StartMixerHotKey ?? "(none)";
+
+            BuildShortcutRows();
+            foreach (HotKeyAction action in Enum.GetValues<HotKeyAction>())
+            {
+                ShowHotKey(action, GetHotKeyConfig(action));
+            }
+
+            ApplySavedSettings();
 
             (_notifyIcon, _trayToggleMixItem) = CreateTrayIcon();
 
@@ -86,6 +101,11 @@ namespace BtAudioMixer.UI
                 await RefreshAllDevicesAsync();
                 ApplySavedAutoSwitchSetting();
                 InitializeHotKeys();
+
+                if (_config.LaunchMinimized)
+                {
+                    Hide();
+                }
             };
             Closing += MainWindow_Closing;
             StateChanged += MainWindow_StateChanged;
@@ -96,11 +116,21 @@ namespace BtAudioMixer.UI
             var notifyIcon = new System.Windows.Forms.NotifyIcon
             {
                 Text = "Bluetooth Audio Mixer",
-                Icon = System.Drawing.SystemIcons.Application,
+                Icon = new System.Drawing.Icon(
+                    System.Windows.Application.GetResourceStream(new Uri("pack://application:,,,/UI/Assets/AppIcon.ico")).Stream,
+                    System.Windows.Forms.SystemInformation.SmallIconSize),
                 Visible = true
             };
 
             notifyIcon.DoubleClick += (_, _) => ShowWindow();
+            notifyIcon.MouseClick += (_, e) =>
+            {
+                if (e.Button == System.Windows.Forms.MouseButtons.Left)
+                {
+                    GetFlyout().Toggle();
+                    RefreshFlyout();
+                }
+            };
 
             var contextMenu = new System.Windows.Forms.ContextMenuStrip();
             contextMenu.Items.Add("Show", null, (_, _) => ShowWindow());
@@ -129,6 +159,14 @@ namespace BtAudioMixer.UI
 
             e.Cancel = true;
             Hide();
+
+            if (!_shownStillRunningTip)
+            {
+                _shownStillRunningTip = true;
+                _notifyIcon.ShowBalloonTip(4000, "Still running in the tray",
+                    "Closing the window keeps the mixer running. Right-click the tray icon and choose Exit to quit and restore your audio devices.",
+                    System.Windows.Forms.ToolTipIcon.Info);
+            }
         }
 
         private void MainWindow_StateChanged(object? sender, EventArgs e)
@@ -166,13 +204,8 @@ namespace BtAudioMixer.UI
             try
             {
                 var btDevices = await AudioPlaybackConnectionManager.ListCandidateDevicesAsync();
-                var items = btDevices.Select(d => new BtDeviceItem(d.Id, d.Name)).ToList();
-                PhoneDeviceCombo.ItemsSource = items;
-                var match = items.FirstOrDefault(d => d.Id == _config.PhoneBluetoothDeviceId);
-                if (match is not null)
-                {
-                    PhoneDeviceCombo.SelectedItem = match;
-                }
+                _phones = btDevices.Select(d => new BtDeviceItem(d.Id, d.Name)).ToList();
+                UpdatePhoneStatusDisplay();
             }
             catch (Exception ex)
             {
@@ -351,17 +384,18 @@ namespace BtAudioMixer.UI
             try
             {
                 DefaultAudioDeviceSwitcher.SetDefaultDevice(_originalDefaultDeviceId);
+                _config.PendingDefaultDeviceRestoreId = null;
+                _config.Save(_logger);
                 Log("Restored your previous Windows default playback device.");
             }
             catch (Exception ex)
             {
-                Log($"Could not restore the previous default playback device: {ex.Message}", LogLevel.Warning);
+                // PendingDefaultDeviceRestoreId stays saved, so the next launch retries.
+                Log($"Could not restore the previous default playback device (will retry next launch): {ex.Message}", LogLevel.Warning);
             }
             finally
             {
                 _originalDefaultDeviceId = null;
-                _config.PendingDefaultDeviceRestoreId = null;
-                _config.Save(_logger);
             }
         }
 
@@ -375,17 +409,49 @@ namespace BtAudioMixer.UI
             try
             {
                 DefaultAudioDeviceSwitcher.SetDefaultDevice(_config.PendingDefaultDeviceRestoreId);
+                _config.PendingDefaultDeviceRestoreId = null;
+                _config.Save(_logger);
                 Log("Restored the Windows default playback device left switched from a previous session that didn't close cleanly.");
             }
             catch (Exception ex)
             {
+                // ponytail: retries every launch if that device is gone for good; add a retry cap if that shows up.
                 Log($"Could not restore the leftover default playback device from a previous session: {ex.Message}", LogLevel.Warning);
             }
-            finally
+        }
+
+        // Syncs the checkbox with Windows' real startup-task state, and turns the task on if the
+        // config says it should be (e.g. after a re-install, which resets it to off).
+        private async void HealStartupRegistration()
+        {
+            try
             {
-                _config.PendingDefaultDeviceRestoreId = null;
-                _config.Save(_logger);
+                var state = await StartupRegistration.GetStateAsync();
+                if (_config.StartWithWindows && state == Windows.ApplicationModel.StartupTaskState.Disabled)
+                {
+                    state = await StartupRegistration.EnableAsync();
+                }
+
+                bool on = StartupRegistration.IsOn(state);
+                if (_config.StartWithWindows && !on)
+                {
+                    Log("Start with Windows is switched off in Windows (Task Manager → Startup apps). Turn it on there.", LogLevel.Warning);
+                }
+
+                _config.StartWithWindows = on;
+                SetStartupCheckBox(on);
             }
+            catch (Exception ex)
+            {
+                Log($"Could not read the Windows startup setting: {ex.Message}", LogLevel.Warning);
+            }
+        }
+
+        private void SetStartupCheckBox(bool on)
+        {
+            _suppressSettingsEvents = true;
+            StartWithWindowsCheckBox.IsChecked = on;
+            _suppressSettingsEvents = false;
         }
 
         private static void SelectById(System.Windows.Controls.ComboBox combo, List<AudioDevice> devices, string? id)
@@ -397,16 +463,58 @@ namespace BtAudioMixer.UI
             }
         }
 
-        private async void ConnectPhoneButton_Click(object sender, RoutedEventArgs e)
+        // "Connect ▾" / "Change ▾": popup of paired phones, with Disconnect at the bottom when connected.
+        private void ConnectPhoneButton_Click(object sender, RoutedEventArgs e)
         {
-            if (PhoneDeviceCombo.SelectedItem is not BtDeviceItem device)
+            var menu = new System.Windows.Controls.ContextMenu
             {
-                Log("Select a phone to connect first.");
-                return;
+                PlacementTarget = ConnectPhoneButton,
+                Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom
+            };
+            menu.Items.Add(new System.Windows.Controls.MenuItem { Header = "Paired phones", Style = (Style)FindResource("MenuHeader") });
+
+            if (_phones.Count == 0)
+            {
+                menu.Items.Add(new System.Windows.Controls.MenuItem { Header = "None found. Pair one in Windows first.", IsEnabled = false });
             }
 
+            foreach (var phone in _phones)
+            {
+                bool isCurrent = _btManager.IsConnected && phone.Id == _config.PhoneBluetoothDeviceId;
+                var item = new System.Windows.Controls.MenuItem { Header = phone.Name, IsChecked = isCurrent };
+                item.Click += async (_, _) =>
+                {
+                    if (isCurrent)
+                    {
+                        return;
+                    }
+
+                    if (_btManager.IsConnected)
+                    {
+                        DisconnectPhoneButton_Click(this, new RoutedEventArgs());
+                    }
+
+                    await ConnectToPhoneAsync(phone);
+                };
+                menu.Items.Add(item);
+            }
+
+            if (_btManager.IsConnected)
+            {
+                menu.Items.Add(new System.Windows.Controls.Separator());
+                var disconnect = new System.Windows.Controls.MenuItem { Header = "Disconnect", Foreground = Hex("#FF8A8A") };
+                disconnect.Click += DisconnectPhoneButton_Click;
+                menu.Items.Add(disconnect);
+            }
+
+            menu.IsOpen = true;
+        }
+
+        private async System.Threading.Tasks.Task ConnectToPhoneAsync(BtDeviceItem device)
+        {
             try
             {
+                CancelReconnect();
                 _phoneWasOpened = false;
                 await _btManager.ConnectAsync(device.Id);
                 _config.PhoneBluetoothDeviceId = device.Id;
@@ -426,6 +534,7 @@ namespace BtAudioMixer.UI
                 StopMixing();
             }
 
+            CancelReconnect();
             _phoneWasOpened = false;
             _btManager.Disconnect();
             UpdatePhoneStatusDisplay();
@@ -451,36 +560,192 @@ namespace BtAudioMixer.UI
         private void HandleUnexpectedPhoneDisconnect()
         {
             _phoneWasOpened = false;
-            Log("Phone connection dropped unexpectedly — closing it on this side too.", LogLevel.Warning);
+            _btManager.Disconnect();
 
-            if (_mixer.IsRunning)
+            if (!_mixer.IsRunning || _config.PhoneBluetoothDeviceId is not { } deviceId)
             {
-                StopMixing();
+                Log("Phone connection dropped.", LogLevel.Warning);
+                return;
             }
 
-            _btManager.Disconnect();
+            // Keep mixing (PC audio carries on) and keep the default device switched, so the phone's
+            // audio lands back in the mix the moment it reconnects.
+            Log("Phone connection dropped. Reconnecting; PC audio keeps playing.", LogLevel.Warning);
+            _ = ReconnectLoopAsync(deviceId);
         }
 
+        private System.Threading.CancellationTokenSource? _reconnectCts;
+        private static readonly TimeSpan ReconnectWindow = TimeSpan.FromMinutes(2);
+
+        private void CancelReconnect()
+        {
+            _reconnectCts?.Cancel();
+            _reconnectCts = null;
+        }
+
+        // Runs on the UI thread (awaits resume there), so no locking against Stop/Disconnect clicks.
+        private async System.Threading.Tasks.Task ReconnectLoopAsync(string deviceId)
+        {
+            CancelReconnect();
+            var cts = _reconnectCts = new System.Threading.CancellationTokenSource();
+            UpdatePhoneStatusDisplay();
+            var giveUpAt = DateTime.UtcNow + ReconnectWindow;
+
+            while (DateTime.UtcNow < giveUpAt)
+            {
+                try { await System.Threading.Tasks.Task.Delay(3000, cts.Token); }
+                catch (OperationCanceledException) { return; }
+
+                try
+                {
+                    await _btManager.ConnectAsync(deviceId);
+                    await _btManager.OpenAsync();
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogInformation("MainWindow", $"Reconnect attempt failed: {ex.Message}");
+                    if (!cts.IsCancellationRequested) _btManager.Disconnect();
+                    continue;
+                }
+
+                if (cts.IsCancellationRequested) // user stopped/disconnected while we were connecting
+                {
+                    _btManager.Disconnect();
+                    return;
+                }
+
+                _reconnectCts = null;
+                UpdatePhoneStatusDisplay();
+                Log("Phone reconnected.");
+                return;
+            }
+
+            _reconnectCts = null;
+            Log($"Phone didn't come back within {ReconnectWindow.TotalMinutes:0} minutes. Stopping the mixer.", LogLevel.Warning);
+            if (_mixer.IsRunning) StopMixing();
+            UpdatePhoneStatusDisplay();
+        }
+
+        private static System.Windows.Media.SolidColorBrush Hex(string hex) =>
+            (System.Windows.Media.SolidColorBrush)new System.Windows.Media.BrushConverter().ConvertFromString(hex)!;
+
+        // Single place that paints the three states: mixing live / connected but idle / no phone.
         private void UpdatePhoneStatusDisplay()
         {
-            if (!_btManager.IsConnected)
+            bool connected = _btManager.IsConnected;
+            bool mixing = _mixer.IsRunning;
+
+            PhoneNameText.Text = connected ? CurrentPhoneName() : "No phone connected";
+            PhoneStatusDot.Fill = Hex(connected ? "#3DDC84" : "#737B87");
+            PhoneStatusText.Text = _reconnectCts is not null ? "Signal lost · reconnecting…"
+                : !connected ? "Pick a paired phone to connect"
+                : mixing ? "Connected over Bluetooth" : "Connected · ready to mix";
+            PhoneTile.Background = Hex(connected ? "#2A1E14" : "#1F232B");
+            PhoneTile.BorderThickness = new Thickness(connected ? 0 : 1);
+            PhoneTileIcon.Stroke = Hex(connected ? "#FF9447" : "#737B87");
+
+            DisconnectPhoneButton.Visibility = mixing ? Visibility.Visible : Visibility.Collapsed;
+            ConnectPhoneButton.Visibility = mixing ? Visibility.Collapsed : Visibility.Visible;
+            ConnectPhoneButtonText.Text = connected ? "Change" : "Connect";
+            ConnectPhoneButton.Style = (Style)FindResource(connected ? "BtnSecondary" : "BtnAccent");
+            ConnectPhoneButton.Padding = new Thickness(14, 0, 10, 0);
+
+            MixerStatusText.Text = mixing ? "MIXING LIVE" : connected ? "READY" : "NO PHONE";
+            MixerStatusText.Foreground = Hex(mixing ? "#3DDC84" : connected ? "#E8EAED" : "#737B87");
+            MixerStatusPanel.Background = Hex(mixing ? "#13241B" : "#1B1F26");
+            MixerStatusPanel.BorderBrush = Hex(mixing ? "#22553A" : "#2A2F38");
+
+            StartStopButton.Style = (Style)FindResource(mixing ? "BtnStop" : "BtnPrimary");
+            StartStopText.Text = mixing ? "Stop mixing" : "Start mixing";
+            StartStopIcon.Data = System.Windows.Media.Geometry.Parse(mixing ? "M5,5 H19 V19 H5 Z" : "M7,4 L20,12 L7,20 Z");
+            StartStopButton.IsEnabled = connected || mixing;
+            if (_trayToggleMixItem is not null)
             {
-                PhoneStatusDot.Fill = System.Windows.Media.Brushes.Red;
-                PhoneStatusText.Text = "Not connected";
-            }
-            else if (_mixer.IsRunning)
-            {
-                PhoneStatusDot.Fill = System.Windows.Media.Brushes.LimeGreen;
-                PhoneStatusText.Text = "Connected, mixing";
-            }
-            else
-            {
-                PhoneStatusDot.Fill = System.Windows.Media.Brushes.Orange;
-                PhoneStatusText.Text = "Prepared, not mixing";
+                _trayToggleMixItem.Text = mixing ? "Stop Mixing" : "Start Mixing";
             }
 
-            StartStopButton.IsEnabled = _btManager.IsConnected || _mixer.IsRunning;
+            PhoneHintText.Text = !connected ? "Waiting for phone" : ChannelHint(_isPhoneMuted, PhoneVolumeSlider.Value, mixing);
+            SystemHintText.Text = ChannelHint(_isSystemMuted, SystemVolumeSlider.Value, mixing);
+            PhoneVolumeLabel.Foreground = Hex(_isPhoneMuted ? "#5C636E" : "#E8EAED");
+            SystemVolumeLabel.Foreground = Hex(_isSystemMuted ? "#5C636E" : "#E8EAED");
+
+            RefreshFlyout();
+
+            FooterText.Text = mixing ? "Closing this window keeps mixing running in the tray."
+                : connected ? "Your Windows audio is untouched until you start mixing."
+                : "Pair your phone in Windows Bluetooth settings, then Connect.";
         }
+
+        private static string ChannelHint(bool muted, double volume, bool mixing) =>
+            muted ? "Muted" : !mixing ? "Not mixing" : volume > 1.0 ? "Boosted" : "Live";
+
+        private string CurrentPhoneName() =>
+            _phones.FirstOrDefault(p => p.Id == _config.PhoneBluetoothDeviceId)?.Name ?? "Phone";
+
+        private TrayFlyout? _flyout;
+
+        // Built on first tray click. Its sliders and mutes are two-way bound to the main window's,
+        // so all existing volume/mute logic (config, hotkeys, mixer) keeps working unchanged.
+        private TrayFlyout GetFlyout()
+        {
+            if (_flyout is not null)
+            {
+                return _flyout;
+            }
+
+            var f = new TrayFlyout();
+            f.PhoneSlider.SetBinding(System.Windows.Controls.Primitives.RangeBase.ValueProperty,
+                new System.Windows.Data.Binding("Value") { Source = PhoneVolumeSlider, Mode = System.Windows.Data.BindingMode.TwoWay });
+            f.SystemSlider.SetBinding(System.Windows.Controls.Primitives.RangeBase.ValueProperty,
+                new System.Windows.Data.Binding("Value") { Source = SystemVolumeSlider, Mode = System.Windows.Data.BindingMode.TwoWay });
+            f.PhoneMute.SetBinding(System.Windows.Controls.Primitives.ToggleButton.IsCheckedProperty,
+                new System.Windows.Data.Binding("IsChecked") { Source = MutePhoneCheckBox, Mode = System.Windows.Data.BindingMode.TwoWay });
+            f.SystemMute.SetBinding(System.Windows.Controls.Primitives.ToggleButton.IsCheckedProperty,
+                new System.Windows.Data.Binding("IsChecked") { Source = MuteSystemCheckBox, Mode = System.Windows.Data.BindingMode.TwoWay });
+            f.PhoneSlider.ValueChanged += (_, _) => RefreshFlyout();
+            f.SystemSlider.ValueChanged += (_, _) => RefreshFlyout();
+
+            f.StartStopButton.Click += (_, _) => StartStopButton_Click(this, new RoutedEventArgs());
+            f.OpenButton.Click += (_, _) =>
+            {
+                f.HideFlyout();
+                ShowWindow();
+            };
+            f.QuitButton.Click += (_, _) =>
+            {
+                _isExiting = true;
+                Close();
+            };
+
+            _flyout = f;
+            return f;
+        }
+
+        private void RefreshFlyout()
+        {
+            if (_flyout is not { IsVisible: true } f)
+            {
+                return;
+            }
+
+            bool connected = _btManager.IsConnected;
+            bool mixing = _mixer.IsRunning;
+            f.StatusDot.Fill = Hex(mixing ? "#3DDC84" : connected ? "#E8EAED" : "#737B87");
+            f.StatusTitle.Text = mixing ? "Mixing live" : connected ? "Ready to mix" : "No phone connected";
+            f.StatusSubtitle.Text = connected
+                ? $"{CurrentPhoneName()} · {(OutputCombo.SelectedItem as AudioDevice)?.Name ?? "no output"}"
+                : "Open the window to connect a phone";
+            f.PhonePercent.Text = $"{PhoneVolumeSlider.Value * 100:0}%";
+            f.SystemPercent.Text = $"{SystemVolumeSlider.Value * 100:0}%";
+            f.StartStopButton.Style = (Style)FindResource(mixing ? "BtnStop" : "BtnPrimary");
+            f.StartStopButton.HorizontalAlignment = System.Windows.HorizontalAlignment.Stretch;
+            f.StartStopText.Text = mixing ? "Stop mixing" : "Start mixing";
+            f.StartStopButton.IsEnabled = connected || mixing;
+        }
+
+        private void MinimizeButton_Click(object sender, RoutedEventArgs e) => WindowState = WindowState.Minimized;
+
+        private void CloseButton_Click(object sender, RoutedEventArgs e) => Close();
 
         private async void StartStopButton_Click(object sender, RoutedEventArgs e)
         {
@@ -522,10 +787,6 @@ namespace BtAudioMixer.UI
                 _config.SystemSourceDeviceId = systemSource.Id;
                 _config.OutputDeviceId = output.Id;
 
-                StartStopButton.Content = "Stop Mixing";
-                _trayToggleMixItem.Text = "Stop Mixing";
-                MixerStatusDot.Fill = System.Windows.Media.Brushes.LimeGreen;
-                MixerStatusText.Text = "Running";
                 SetAudioSourceControlsEnabled(false);
                 UpdatePhoneStatusDisplay();
                 ApplyPhoneVolume();
@@ -537,6 +798,7 @@ namespace BtAudioMixer.UI
                     TrySwitchDefaultDevice(phoneSource);
                 }
 
+                PlayCue(880);
                 Log($"Mixing '{phoneSource.Name}' + '{systemSource.Name}' -> '{output.Name}'.");
             }
             catch (Exception ex)
@@ -547,11 +809,8 @@ namespace BtAudioMixer.UI
 
         private void StopMixing()
         {
+            CancelReconnect();
             _mixer.Stop();
-            StartStopButton.Content = "Start Mixing";
-            _trayToggleMixItem.Text = "Start Mixing";
-            MixerStatusDot.Fill = System.Windows.Media.Brushes.Gray;
-            MixerStatusText.Text = "Stopped";
             SetAudioSourceControlsEnabled(true);
             _meterTimer.Stop();
             PhoneLevelMeter.Value = 0;
@@ -565,6 +824,7 @@ namespace BtAudioMixer.UI
 
             UpdatePhoneStatusDisplay();
             RestoreOriginalDefaultDevice();
+            PlayCue(440);
             Log("Mixer stopped.");
         }
 
@@ -579,9 +839,10 @@ namespace BtAudioMixer.UI
         private void PhoneVolumeSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
         {
             _config.PhoneVolume = (float)e.NewValue;
-            if (PhoneVolumeLabel is not null)
+            if (PhoneVolumeLabel is not null && _btManager is not null)
             {
-                PhoneVolumeLabel.Text = $"{e.NewValue:P0}";
+                PhoneVolumeLabel.Text = $"{e.NewValue * 100:0}";
+                PhoneHintText.Text = !_btManager.IsConnected ? "Waiting for phone" : ChannelHint(_isPhoneMuted, e.NewValue, _mixer.IsRunning);
             }
 
             ApplyPhoneVolume();
@@ -590,9 +851,10 @@ namespace BtAudioMixer.UI
         private void SystemVolumeSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
         {
             _config.SystemVolume = (float)e.NewValue;
-            if (SystemVolumeLabel is not null)
+            if (SystemVolumeLabel is not null && _mixer is not null)
             {
-                SystemVolumeLabel.Text = $"{e.NewValue:P0}";
+                SystemVolumeLabel.Text = $"{e.NewValue * 100:0}";
+                SystemHintText.Text = ChannelHint(_isSystemMuted, e.NewValue, _mixer.IsRunning);
             }
 
             ApplySystemVolume();
@@ -606,6 +868,15 @@ namespace BtAudioMixer.UI
         {
             _isPhoneMuted = MutePhoneCheckBox.IsChecked == true;
             ApplyPhoneVolume();
+            UpdatePhoneStatusDisplay();
+
+            if (_suppressSettingsEvents)
+            {
+                return;
+            }
+
+            _config.PhoneMuted = _isPhoneMuted;
+            _config.Save(_logger);
             Log(_isPhoneMuted ? "Phone muted." : "Phone unmuted.");
         }
 
@@ -613,7 +884,117 @@ namespace BtAudioMixer.UI
         {
             _isSystemMuted = MuteSystemCheckBox.IsChecked == true;
             ApplySystemVolume();
+            UpdatePhoneStatusDisplay();
+
+            if (_suppressSettingsEvents)
+            {
+                return;
+            }
+
+            _config.SystemMuted = _isSystemMuted;
+            _config.Save(_logger);
             Log(_isSystemMuted ? "System audio muted." : "System audio unmuted.");
+        }
+
+        private void ApplySavedSettings()
+        {
+            _suppressSettingsEvents = true;
+            MutePhoneCheckBox.IsChecked = _config.PhoneMuted;
+            MuteSystemCheckBox.IsChecked = _config.SystemMuted;
+            PlaySoundCuesCheckBox.IsChecked = _config.PlaySoundCues;
+            LaunchMinimizedCheckBox.IsChecked = _config.LaunchMinimized;
+            StartWithWindowsCheckBox.IsChecked = _config.StartWithWindows; // corrected by HealStartupRegistration once Windows answers
+            _suppressSettingsEvents = false;
+        }
+
+        private void PlaySoundCuesCheckBox_Changed(object sender, RoutedEventArgs e)
+        {
+            if (_suppressSettingsEvents)
+            {
+                return;
+            }
+
+            _config.PlaySoundCues = PlaySoundCuesCheckBox.IsChecked == true;
+            _config.Save(_logger);
+        }
+
+        private void LaunchMinimizedCheckBox_Changed(object sender, RoutedEventArgs e)
+        {
+            if (_suppressSettingsEvents)
+            {
+                return;
+            }
+
+            _config.LaunchMinimized = LaunchMinimizedCheckBox.IsChecked == true;
+            _config.Save(_logger);
+        }
+
+        private async void StartWithWindowsCheckBox_Changed(object sender, RoutedEventArgs e)
+        {
+            if (_suppressSettingsEvents)
+            {
+                return;
+            }
+
+            bool enable = StartWithWindowsCheckBox.IsChecked == true;
+
+            try
+            {
+                bool on = false;
+                if (enable)
+                {
+                    on = StartupRegistration.IsOn(await StartupRegistration.EnableAsync());
+                }
+                else
+                {
+                    await StartupRegistration.DisableAsync();
+                }
+
+                if (enable && !on)
+                {
+                    Log("Windows blocked this: Start with Windows was switched off in Task Manager → Startup apps. Turn it on there.", LogLevel.Warning);
+                }
+                else
+                {
+                    Log(on ? "Will start automatically with Windows." : "Will no longer start with Windows.");
+                }
+
+                _config.StartWithWindows = on;
+                _config.Save(_logger);
+                SetStartupCheckBox(on);
+            }
+            catch (Exception ex)
+            {
+                Log($"Could not change the Windows startup setting: {ex.Message}", LogLevel.Warning);
+                SetStartupCheckBox(_config.StartWithWindows);
+            }
+        }
+
+        private void PlayCue(double frequency)
+        {
+            if (!_config.PlaySoundCues || OutputCombo.SelectedItem is not AudioDevice output)
+            {
+                return;
+            }
+
+            _ = System.Threading.Tasks.Task.Run(() =>
+            {
+                try
+                {
+                    var mmDevice = _deviceRepository.GetDevice(output.Id);
+                    var tone = new SignalGenerator(48000, 2) { Type = SignalGeneratorType.Sin, Frequency = frequency, Gain = 0.15 };
+                    var limited = new OffsetSampleProvider(tone) { Take = TimeSpan.FromMilliseconds(140) };
+                    using var player = new WasapiOut(mmDevice, AudioClientShareMode.Shared, useEventSync: false, latency: 100);
+                    player.Init(limited.ToWaveProvider());
+                    player.Play();
+                    System.Threading.Thread.Sleep(250);
+                    player.Stop();
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogWarning("MainWindow", $"Could not play the start/stop cue: {ex.Message}");
+                }
+            });
         }
 
         private void MeterTimer_Tick(object? sender, EventArgs e)
@@ -690,9 +1071,10 @@ namespace BtAudioMixer.UI
                 _hotKeyManager = new GlobalHotKeyManager(this);
                 _hotKeyManager.HotKeyPressed += OnHotKeyPressed;
 
-                RegisterConfiguredHotKey(HotKeyAction.MutePhone, _config.MutePhoneHotKey);
-                RegisterConfiguredHotKey(HotKeyAction.MuteSystem, _config.MuteSystemHotKey);
-                RegisterConfiguredHotKey(HotKeyAction.StartMixer, _config.StartMixerHotKey);
+                foreach (HotKeyAction action in Enum.GetValues<HotKeyAction>())
+                {
+                    RegisterConfiguredHotKey(action, GetHotKeyConfig(action));
+                }
             }
             catch (Exception ex)
             {
@@ -729,21 +1111,36 @@ namespace BtAudioMixer.UI
                         StartStopButton_Click(this, new RoutedEventArgs());
                     }
                     break;
+                case HotKeyAction.PhoneVolumeUp:
+                    NudgeSlider(PhoneVolumeSlider, VolumeHotKeyStep);
+                    break;
+                case HotKeyAction.PhoneVolumeDown:
+                    NudgeSlider(PhoneVolumeSlider, -VolumeHotKeyStep);
+                    break;
+                case HotKeyAction.SystemVolumeUp:
+                    NudgeSlider(SystemVolumeSlider, VolumeHotKeyStep);
+                    break;
+                case HotKeyAction.SystemVolumeDown:
+                    NudgeSlider(SystemVolumeSlider, -VolumeHotKeyStep);
+                    break;
             }
         }
 
+        private static void NudgeSlider(System.Windows.Controls.Slider slider, double delta) =>
+            slider.Value = Math.Clamp(slider.Value + delta, slider.Minimum, slider.Maximum);
+
         private void HotKeySetButton_Click(object sender, RoutedEventArgs e)
         {
-            _pendingHotKeyCapture = GetActionForSetButton(sender);
-            GetHotKeyTextBox(_pendingHotKeyCapture.Value).Text = "Press keys... (Esc to cancel)";
+            _pendingHotKeyCapture = GetActionFromTag(sender);
+            ShowHotKey(_pendingHotKeyCapture.Value, null, capturing: true);
         }
 
         private void HotKeyClearButton_Click(object sender, RoutedEventArgs e)
         {
-            var action = GetActionForClearButton(sender);
+            var action = GetActionFromTag(sender);
             _hotKeyManager?.Unregister((int)action);
             SetHotKeyConfig(action, null);
-            GetHotKeyTextBox(action).Text = "(none)";
+            ShowHotKey(action, null);
             _config.Save(_logger);
             Log($"Cleared the '{action}' shortcut.");
         }
@@ -760,7 +1157,7 @@ namespace BtAudioMixer.UI
 
             if (key == Key.Escape)
             {
-                GetHotKeyTextBox(action).Text = GetHotKeyConfig(action) ?? "(none)";
+                ShowHotKey(action, GetHotKeyConfig(action));
                 _pendingHotKeyCapture = null;
                 return;
             }
@@ -785,43 +1182,149 @@ namespace BtAudioMixer.UI
             if (_hotKeyManager is not null && !_hotKeyManager.Register((int)action, modifiers, key))
             {
                 Log($"'{binding}' is already in use by another app — try a different combination.", LogLevel.Warning);
-                GetHotKeyTextBox(action).Text = GetHotKeyConfig(action) ?? "(none)";
+                ShowHotKey(action, GetHotKeyConfig(action));
                 RegisterConfiguredHotKey(action, GetHotKeyConfig(action));
                 return;
             }
 
             SetHotKeyConfig(action, binding);
-            GetHotKeyTextBox(action).Text = binding;
+            ShowHotKey(action, binding);
             _config.Save(_logger);
             Log($"'{action}' shortcut set to {binding}.");
         }
 
-        private HotKeyAction GetActionForSetButton(object sender)
+        private static HotKeyAction GetActionFromTag(object sender) =>
+            Enum.Parse<HotKeyAction>((string)((System.Windows.Controls.Button)sender).Tag);
+
+        private sealed record HotKeyRow(System.Windows.Controls.StackPanel Chips, System.Windows.Controls.TextBlock Status,
+            System.Windows.Controls.Button SetButton, System.Windows.Controls.Button ClearButton);
+
+        private readonly Dictionary<HotKeyAction, HotKeyRow> _hotKeyRows = new();
+
+        private void BuildShortcutRows()
         {
-            if (sender == MutePhoneHotKeySetButton) return HotKeyAction.MutePhone;
-            if (sender == MuteSystemHotKeySetButton) return HotKeyAction.MuteSystem;
-            return HotKeyAction.StartMixer;
+            (HotKeyAction Action, string Label)[] rows =
+            {
+                (HotKeyAction.StartMixer, "Start / stop mixing"),
+                (HotKeyAction.MutePhone, "Mute phone"),
+                (HotKeyAction.MuteSystem, "Mute PC audio"),
+                (HotKeyAction.PhoneVolumeUp, "Phone volume up"),
+                (HotKeyAction.PhoneVolumeDown, "Phone volume down"),
+                (HotKeyAction.SystemVolumeUp, "PC volume up"),
+                (HotKeyAction.SystemVolumeDown, "PC volume down"),
+            };
+
+            foreach (var (action, label) in rows)
+            {
+                if (ShortcutRows.Children.Count > 0)
+                {
+                    ShortcutRows.Children.Add(new System.Windows.Controls.Border { Height = 1, Background = (System.Windows.Media.Brush)FindResource("Line") });
+                }
+
+                var clear = new System.Windows.Controls.Button
+                {
+                    Style = (Style)FindResource("BtnGhost"), Width = 28, Height = 28, Margin = new Thickness(4, 0, 0, 0),
+                    Tag = action.ToString(), Content = "✕", FontSize = 11, ToolTip = "Clear shortcut"
+                };
+                System.Windows.Automation.AutomationProperties.SetName(clear, $"Clear {label} shortcut");
+                clear.Click += HotKeyClearButton_Click;
+
+                var set = new System.Windows.Controls.Button
+                {
+                    Style = (Style)FindResource("BtnSecondary"), MinWidth = 72, Height = 32, Margin = new Thickness(12, 0, 0, 0),
+                    Tag = action.ToString()
+                };
+                System.Windows.Automation.AutomationProperties.SetName(set, $"Set {label} shortcut");
+                set.Click += HotKeySetButton_Click;
+
+                var chips = new System.Windows.Controls.StackPanel { Orientation = System.Windows.Controls.Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+                var status = new System.Windows.Controls.TextBlock { FontSize = 12, VerticalAlignment = VerticalAlignment.Center };
+
+                var row = new System.Windows.Controls.DockPanel { Margin = new Thickness(16, 8, 8, 8) };
+                foreach (var right in new UIElement[] { clear, set, chips, status })
+                {
+                    System.Windows.Controls.DockPanel.SetDock(right, System.Windows.Controls.Dock.Right);
+                    row.Children.Add(right);
+                }
+                row.Children.Add(new System.Windows.Controls.TextBlock { Text = label, VerticalAlignment = VerticalAlignment.Center });
+
+                ShortcutRows.Children.Add(row);
+                _hotKeyRows[action] = new HotKeyRow(chips, status, set, clear);
+            }
         }
 
-        private HotKeyAction GetActionForClearButton(object sender)
+        // Shows a binding like "Ctrl+Shift+Oem5" as key caps [Ctrl] [Shift] [\], or "Not set" / the capture prompt.
+        private void ShowHotKey(HotKeyAction action, string? binding, bool capturing = false)
         {
-            if (sender == MutePhoneHotKeyClearButton) return HotKeyAction.MutePhone;
-            if (sender == MuteSystemHotKeyClearButton) return HotKeyAction.MuteSystem;
-            return HotKeyAction.StartMixer;
+            var row = _hotKeyRows[action];
+            row.Chips.Children.Clear();
+            bool has = !capturing && !string.IsNullOrEmpty(binding);
+
+            row.Status.Text = capturing ? "Press keys… (Esc cancels)" : has ? "" : "Not set";
+            row.Status.Foreground = (System.Windows.Media.Brush)FindResource(capturing ? "PcAccent" : "Dim");
+            row.Status.Visibility = has ? Visibility.Collapsed : Visibility.Visible;
+            row.SetButton.Content = has ? "Change" : "Set";
+            row.ClearButton.Visibility = has ? Visibility.Visible : Visibility.Hidden;
+
+            if (!has)
+            {
+                return;
+            }
+
+            foreach (var part in binding!.Split('+'))
+            {
+                row.Chips.Children.Add(new System.Windows.Controls.Border
+                {
+                    Background = Hex("#262A32"),
+                    BorderBrush = (System.Windows.Media.Brush)FindResource("Line2"),
+                    BorderThickness = new Thickness(1, 1, 1, 2),
+                    CornerRadius = new CornerRadius(6),
+                    Padding = new Thickness(7, 2, 7, 3),
+                    Margin = new Thickness(4, 0, 0, 0),
+                    MinWidth = 24,
+                    Child = new System.Windows.Controls.TextBlock
+                    {
+                        Text = KeyCapLabel(part), FontSize = 11, FontWeight = FontWeights.SemiBold,
+                        HorizontalAlignment = System.Windows.HorizontalAlignment.Center
+                    }
+                });
+            }
         }
 
-        private System.Windows.Controls.TextBox GetHotKeyTextBox(HotKeyAction action) => action switch
+        private static string KeyCapLabel(string key) => key switch
         {
-            HotKeyAction.MutePhone => MutePhoneHotKeyBox,
-            HotKeyAction.MuteSystem => MuteSystemHotKeyBox,
-            _ => StartMixerHotKeyBox
+            "Oem5" or "OemPipe" or "OemBackslash" => "\\",
+            "Oem4" or "OemOpenBrackets" => "[",
+            "Oem6" or "OemCloseBrackets" => "]",
+            "Oem1" or "OemSemicolon" => ";",
+            "Oem7" or "OemQuotes" => "'",
+            "Oem3" or "OemTilde" => "`",
+            "Oem2" or "OemQuestion" => "/",
+            "OemPlus" => "=",
+            "OemMinus" => "-",
+            "OemComma" => ",",
+            "OemPeriod" => ".",
+            "Up" => "↑",
+            "Down" => "↓",
+            "Left" => "←",
+            "Right" => "→",
+            "Prior" or "PageUp" => "PgUp",
+            "Next" or "PageDown" => "PgDn",
+            "Return" => "Enter",
+            _ when key.Length == 2 && key[0] == 'D' && char.IsDigit(key[1]) => key[1].ToString(),
+            _ when key.StartsWith("NumPad") => "Num " + key[6..],
+            _ => key
         };
 
         private string? GetHotKeyConfig(HotKeyAction action) => action switch
         {
             HotKeyAction.MutePhone => _config.MutePhoneHotKey,
             HotKeyAction.MuteSystem => _config.MuteSystemHotKey,
-            _ => _config.StartMixerHotKey
+            HotKeyAction.StartMixer => _config.StartMixerHotKey,
+            HotKeyAction.PhoneVolumeUp => _config.PhoneVolumeUpHotKey,
+            HotKeyAction.PhoneVolumeDown => _config.PhoneVolumeDownHotKey,
+            HotKeyAction.SystemVolumeUp => _config.SystemVolumeUpHotKey,
+            _ => _config.SystemVolumeDownHotKey
         };
 
         private void SetHotKeyConfig(HotKeyAction action, string? value)
@@ -831,6 +1334,10 @@ namespace BtAudioMixer.UI
                 case HotKeyAction.MutePhone: _config.MutePhoneHotKey = value; break;
                 case HotKeyAction.MuteSystem: _config.MuteSystemHotKey = value; break;
                 case HotKeyAction.StartMixer: _config.StartMixerHotKey = value; break;
+                case HotKeyAction.PhoneVolumeUp: _config.PhoneVolumeUpHotKey = value; break;
+                case HotKeyAction.PhoneVolumeDown: _config.PhoneVolumeDownHotKey = value; break;
+                case HotKeyAction.SystemVolumeUp: _config.SystemVolumeUpHotKey = value; break;
+                case HotKeyAction.SystemVolumeDown: _config.SystemVolumeDownHotKey = value; break;
             }
         }
 
@@ -845,14 +1352,19 @@ namespace BtAudioMixer.UI
 
         private void OnClosing()
         {
+            if (_mixer.IsRunning)
+            {
+                StopMixing(); // same teardown as the Stop button: disconnect phone first, then restore default
+            }
+
             RestoreOriginalDefaultDevice();
+            _flyout?.Close(); // a hidden window would otherwise keep the process alive
             _hotKeyManager?.Dispose();
             _notifyIcon.Visible = false;
             _notifyIcon.Dispose();
             _config.Save(_logger);
             _mixer.Dispose();
             _btManager.Dispose();
-            _threadBooster.Dispose();
             _deviceRepository.Dispose();
         }
     }

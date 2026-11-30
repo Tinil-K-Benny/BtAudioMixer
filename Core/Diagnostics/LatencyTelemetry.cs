@@ -9,7 +9,14 @@ namespace BtAudioMixer.Core.Diagnostics
         {
             public long UnderrunCount;
             public long OverrunCount;
+            public long UnderrunsSinceLog;
+            public long OverrunsSinceLog;
+            public long LastLogTick = Environment.TickCount64;
         }
+
+        // Reports arrive from the audio render thread, every 10ms while a source is silent:
+        // never touch the disk per event, log one summary per interval instead.
+        private const long SummaryIntervalMs = 10_000;
 
         private readonly ConcurrentDictionary<string, ChannelState> _channels = new();
         private readonly FileAppLogger _logger;
@@ -23,14 +30,31 @@ namespace BtAudioMixer.Core.Diagnostics
         {
             var channel = GetOrAddChannel(channelId);
             Interlocked.Increment(ref channel.UnderrunCount);
-            _logger.LogWarning("LatencyTelemetry", $"Underrun on channel '{channelId}': {shortfallMilliseconds:F1}ms shortfall.");
+            Interlocked.Increment(ref channel.UnderrunsSinceLog);
+            MaybeLogSummary(channelId, channel);
         }
 
         public void ReportOverrun(string channelId, int discardedBytes)
         {
             var channel = GetOrAddChannel(channelId);
             Interlocked.Increment(ref channel.OverrunCount);
-            _logger.LogWarning("LatencyTelemetry", $"Overrun on channel '{channelId}': discarded {discardedBytes} bytes.");
+            Interlocked.Increment(ref channel.OverrunsSinceLog);
+            MaybeLogSummary(channelId, channel);
+        }
+
+        private void MaybeLogSummary(string channelId, ChannelState channel)
+        {
+            long now = Environment.TickCount64;
+            long last = Interlocked.Read(ref channel.LastLogTick);
+            if (now - last < SummaryIntervalMs || Interlocked.CompareExchange(ref channel.LastLogTick, now, last) != last)
+            {
+                return;
+            }
+
+            long underruns = Interlocked.Exchange(ref channel.UnderrunsSinceLog, 0);
+            long overruns = Interlocked.Exchange(ref channel.OverrunsSinceLog, 0);
+            _logger.LogWarning("LatencyTelemetry",
+                $"Channel '{channelId}': {underruns} underruns, {overruns} overruns in the last {(now - last) / 1000}s (underruns are expected while the source is silent).");
         }
 
         public void RemoveChannel(string channelId)

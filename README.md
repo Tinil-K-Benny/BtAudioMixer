@@ -58,9 +58,12 @@ Bypass multipoint entirely. Connect the earbuds to the **PC only**. Bring the ph
 - **Virtual-cable detection and auto-assignment** — recognizes common virtual audio cable products (VB-CABLE, Virtual Audio Cable, Voicemeeter) by their endpoint name and warns you on startup if none is installed, since the phone's raw audio needs somewhere silent to land. On first run (i.e. while "Phone lands on"/"System audio device" haven't been set yet), it auto-selects detected cables into those roles for you — one cable found → assigned to Phone lands on (the harder constraint); two or more found → split between Phone and System — rather than making you hunt through the dropdowns yourself. Never overrides a selection you've already made.
 - **Automatic default-device switching (opt-in)** — the "Set 'Phone lands on' as the Windows default output while mixing" checkbox (Settings tab) switches the Windows-wide default playback device to your virtual cable the moment you click **Start Mixing**, and restores your previous default the moment you click **Stop Mixing** (or disconnect, or close the app), so you don't have to do it by hand every session (see [Setup](#setup) step 7). It's scoped to mixing rather than the whole app session on purpose — leaving the system default hijacked while not mixing would silence every other app on your PC that just uses "the default device," not only phone audio. Requires one-time confirmation the first time you enable it, since it's a system-wide change; uses the same undocumented `IPolicyConfig` COM interface most third-party audio-switcher utilities rely on, since Windows has no public API for setting the default device. The pending restore is persisted to disk the instant the switch happens (not just held in memory) and also attempted on Windows logoff/shutdown — so if the app is ever force-killed or crashes while switched away, it self-heals and restores your real default the next time it launches, instead of leaving your PC silent until you fix it by hand.
 - **Config persistence** — remembers your device selections (phone Bluetooth device, phone-lands-on device, system source, output device) and both volume levels between runs, stored as JSON under `%AppData%\BtAudioMixer\config.json`.
-- **Mute toggles** for each channel, independent of its volume slider — muting sets that channel's gain to 0 without moving the slider, so your level is right there waiting when you unmute.
-- **Configurable global keyboard shortcuts** for Mute phone, Mute system, and Start/Stop mixing — set from the Settings tab, and work system-wide (even when the window isn't focused or is minimized to tray) via the Win32 `RegisterHotKey` API. Saved to disk the moment you set or clear one, not deferred until the app closes cleanly, so a shortcut you just bound survives even if the app is later force-killed rather than exited normally.
-- **Settings tab** — separates one-time configuration (currently just the auto default-device switch) from the day-to-day Mixer tab.
+- **Mute toggles** for each channel, independent of its volume slider — muting sets that channel's gain to 0 without moving the slider, so your level is right there waiting when you unmute. Mute state is remembered across restarts.
+- **Configurable global keyboard shortcuts** for Mute phone, Mute system, Start/Stop mixing, and phone/system volume up/down (5% per press) — set from the Settings tab, and work system-wide (even when the window isn't focused or is minimized to tray) via the Win32 `RegisterHotKey` API. Saved to disk the moment you set or clear one, so a shortcut you just bound survives even if the app is later force-killed rather than exited normally.
+- **Start/stop sound cues** — a short high beep when mixing starts and a lower one when it stops, played through your output device. Handy when toggling via shortcut with the window hidden. Can be turned off in Settings.
+- **Launch minimized / Start with Windows** — Settings options to start straight into the tray, and to launch automatically at sign-in. Startup is registered via the packaged app path (`shell:AppsFolder\…`), not the raw `.exe`, since launching the raw exe would skip the Package Identity that Bluetooth requires.
+- **Inline help** — hover "Phone lands on", "System audio device", or the Output box for an explanation of what each one actually controls.
+- **Settings tab** — separates configuration (default-device switch, behaviour options, shortcuts) from the day-to-day Mixer tab.
 - **MMCSS thread boosting** — the audio capture/render callback threads register with Windows' Multimedia Class Scheduler Service ("Pro Audio" task, critical priority) for glitch-resistant real-time scheduling, the same mechanism Windows' own audio engine uses.
 - **Buffering telemetry** — an internal ring buffer per capture channel tracks underruns and overruns and logs them, so a crackling mix leaves a diagnosable trail instead of a silent mystery.
 - **Structured file logging** — every run appends timestamped `INFO`/`WARN`/`ERROR` lines to a persistent log file, independent of the in-app Activity Log (which only shows the current session, but is timestamped and color-coded by severity for quick scanning).
@@ -70,7 +73,7 @@ Bypass multipoint entirely. Connect the earbuds to the **PC only**. Bring the ph
 - Windows 10 version 2004+ or Windows 11 (needed for `AudioPlaybackConnection`, the API that lets Windows act as a Bluetooth A2DP sink).
 - A Bluetooth adapter that supports the A2DP **Sink** role. Not all adapters do — some only support Source (sending audio out). Built-in Intel adapters are generally reliable; some cheaper USB/MediaTek combo adapters are not. If your phone's "Media audio" toggle for the PC won't stay enabled, this is the most likely cause and isn't fixable in software.
 - A virtual audio cable (e.g. [VB-CABLE](https://vb-audio.com/Cable/), free) so the phone's raw audio has a silent device to land on instead of playing out loud twice.
-- .NET 8 SDK, if building from source.
+- [.NET 10 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/10.0) (x64) to run it. If it's missing, Windows shows a prompt with the download link on first launch. The .NET 10 SDK if building from source.
 - Windows 10 SDK (for `MakeAppx.exe` / `SignTool.exe`), only needed once to register the sparse package — see [Setup](#setup).
 
 ## How it works under the hood
@@ -116,9 +119,9 @@ Measured with a standalone harness that drives the real `MixerEngine`/`CaptureCh
    ```powershell
    .\SparsePackage\Register-SparsePackage.ps1
    ```
-   By default the script looks for `BtAudioMixer.exe` in `bin\Debug\net8.0-windows10.0.19041.0`. If you built Release instead, pass the output folder explicitly:
+   By default the script looks for `BtAudioMixer.exe` in `bin\Debug\net10.0-windows10.0.19041.0`. If you built Release instead, pass the output folder explicitly:
    ```powershell
-   .\SparsePackage\Register-SparsePackage.ps1 -ExeDir "bin\Release\net8.0-windows10.0.19041.0\win-x64"
+   .\SparsePackage\Register-SparsePackage.ps1 -ExeDir "bin\Release\net10.0-windows10.0.19041.0\win-x64"
    ```
    This only needs to be run once per machine (or again after a version bump in `SparsePackage\AppxManifest.xml`) — not on every rebuild.
 4. **Launch the app via Start Menu search** ("Bluetooth Audio Mixer") — not by double-clicking the `.exe` directly. Only the packaged launch path carries Package Identity; running the raw `.exe` will show a "Setup Required" prompt instead of trying (and failing) to connect.
@@ -144,7 +147,7 @@ Measured with a standalone harness that drives the real `MixerEngine`/`CaptureCh
   | Orange | Prepared, not mixing | This app has a connection object and called `StartAsync()`, but that only means *our side* is ready — it's not proof the phone actually accepted a real Bluetooth media session. That only gets verified when `OpenAsync()` runs, which happens at Start Mixing |
   | Green | Connected, mixing | Audio is actually flowing through the mix — the one state that's a real, verified confirmation |
 - **Connect / Disconnect** — Connect prepares the Bluetooth link but doesn't start streaming audio until you click Start Mixing (so nothing is audible in between). Disconnect closes the link immediately and stops mixing too if it was running, since a phone capture channel with no phone behind it isn't doing anything useful. **Start Mixing stays disabled until the phone is at least prepared** (orange or green status) — connect first.
-- **Mute** checkboxes next to each volume slider zero that channel's gain without touching the slider position, so your last level is preserved for when you unmute. (Mute state itself is session-only — it resets on restart, unlike the volume levels.)
+- **Mute** checkboxes next to each volume slider zero that channel's gain without touching the slider position, so your last level is preserved for when you unmute. Mute state is saved, so it's still muted after a restart.
 - **Level meters and Test tone** — the thin bar under each slider shows that channel's live level while mixing; "Test tone" next to each source picker plays a short 440Hz beep directly to that device so you can confirm it's wired correctly without needing a live phone or system audio playing.
 - **Device-conflict warning** — a red line appears under "Audio Sources" if any two of Phone lands on / System audio device / Output are set to the same device; resolve it before starting.
 - **Keyboard shortcuts** (Settings tab) — bind Mute phone, Mute system, and Start/Stop mixing to any modifier+key combination. Click **Set**, then press the combination (Esc cancels); **Clear** removes it. These are true system-wide shortcuts — they fire even when the window is minimized to tray or a different app has focus, since they're registered with Windows directly rather than only listening while the window itself has keyboard focus.
@@ -183,11 +186,11 @@ cd BtAudioMixer
 dotnet build BtAudioMixer.csproj -c Release
 ```
 
-Publish a self-contained single-file build:
+Publish a single-file build (needs the .NET 10 Desktop Runtime installed):
 ```powershell
-dotnet publish BtAudioMixer.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -o publish
+dotnet publish BtAudioMixer.csproj -c Release -r win-x64 --self-contained false -p:PublishSingleFile=true -o publish
 ```
-Note: a self-contained build run directly from `publish\` won't have Package Identity (see [How it works](#how-it-works-under-the-hood)) — it's useful for testing the mixer/UI, but Bluetooth connection requires the sparse-package-registered build launched via Start Menu.
+Note: a build run directly from `publish\` won't have Package Identity (see [How it works](#how-it-works-under-the-hood)) — it's useful for testing the mixer/UI, but Bluetooth connection requires the sparse-package-registered build launched via Start Menu.
 
 ## Building the installer
 
@@ -199,7 +202,7 @@ To build the full distributable:
 ```powershell
 .\Build-Distribution.ps1
 ```
-This publishes both `BtAudioMixer.exe` and `BtAudioMixer.Installer.exe` as self-contained single-file builds into `dist\` (gitignored):
+This publishes both `BtAudioMixer.exe` and `BtAudioMixer.Installer.exe` as single-file builds (they use the installed .NET 10 runtime) into `dist\` (gitignored):
 ```
 dist/
 ├── BtAudioMixer.Installer.exe   ← what end users run
