@@ -8,7 +8,7 @@ namespace BtAudioMixer.Core
     {
         private const string ConfigFileName = "config.json";
 
-        private static string ConfigFilePath => Path.Combine(
+        public static string ConfigFilePath => Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
             "BtAudioMixer",
             ConfigFileName);
@@ -34,14 +34,48 @@ namespace BtAudioMixer.Core
         public bool LaunchMinimized { get; set; }
         public bool StartWithWindows { get; set; }
 
+        // Settings → Advanced (ranges and defaults live in AdvancedSettings.All).
+        public int OutputBufferMs { get; set; }
+        public int BufferSafetyMarginMs { get; set; }
+        public int MaxVolumePercent { get; set; }
+        public int VolumeStepPercent { get; set; }
+        public int ReconnectIntervalSeconds { get; set; }
+        public int ReconnectWindowMinutes { get; set; }
+        public int MeterRefreshMs { get; set; }
+        public int LogSummarySeconds { get; set; }
+        public int MaxLogSizeMB { get; set; }
+
+        public AppConfiguration()
+        {
+            // Defaults first; the JSON deserializer then overwrites whatever the file has.
+            foreach (var setting in AdvancedSettings.All)
+                setting.Set(this, setting.Default);
+        }
+
+        /// <summary>Reads a config/backup file. Throws if it isn't valid settings JSON.</summary>
+        public static AppConfiguration LoadFrom(string path)
+        {
+            var config = JsonSerializer.Deserialize<AppConfiguration>(File.ReadAllText(path))
+                ?? throw new InvalidDataException("The file is empty.");
+            AdvancedSettings.Normalize(config);
+            return config;
+        }
+
+        /// <summary>Writes a backup: everything except the crash-recovery marker, which belongs to this session only.</summary>
+        public void SaveBackup(string path)
+        {
+            var copy = JsonSerializer.Deserialize<AppConfiguration>(JsonSerializer.Serialize(this))!;
+            copy.PendingDefaultDeviceRestoreId = null;
+            File.WriteAllText(path, JsonSerializer.Serialize(copy, new JsonSerializerOptions { WriteIndented = true }));
+        }
+
         public static AppConfiguration Load(FileAppLogger logger)
         {
             try
             {
                 if (File.Exists(ConfigFilePath))
                 {
-                    var json = File.ReadAllText(ConfigFilePath);
-                    return JsonSerializer.Deserialize<AppConfiguration>(json) ?? new AppConfiguration();
+                    return LoadFrom(ConfigFilePath);
                 }
             }
             catch (Exception ex)

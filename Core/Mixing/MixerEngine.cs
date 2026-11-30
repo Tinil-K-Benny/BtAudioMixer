@@ -15,6 +15,7 @@ namespace BtAudioMixer.Core.Mixing
         private readonly MmcssThreadBooster _threadBooster;
         private readonly FileAppLogger _logger;
         private readonly int _targetLatencyMs;
+        private readonly int _safetyMarginMs;
 
         private CaptureChannel? _phoneChannel;
         private CaptureChannel? _systemChannel;
@@ -38,12 +39,13 @@ namespace BtAudioMixer.Core.Mixing
         public float PhonePeakLevel => _phoneChannel?.PeakLevel ?? 0f;
         public float SystemPeakLevel => _systemChannel?.PeakLevel ?? 0f;
 
-        public MixerEngine(LatencyTelemetry telemetry, MmcssThreadBooster threadBooster, FileAppLogger logger, int targetLatencyMs = 30) // ponytail: fixed knob; raise if you hear crackles
+        public MixerEngine(LatencyTelemetry telemetry, MmcssThreadBooster threadBooster, FileAppLogger logger, int targetLatencyMs, int safetyMarginMs)
         {
             _telemetry = telemetry;
             _threadBooster = threadBooster;
             _logger = logger;
             _targetLatencyMs = targetLatencyMs;
+            _safetyMarginMs = safetyMarginMs;
         }
 
         public void Start(MMDevice phoneSourceDevice, MMDevice systemSourceDevice, MMDevice outputDevice,
@@ -57,9 +59,9 @@ namespace BtAudioMixer.Core.Mixing
             try
             {
                 _phoneChannel = new CaptureChannel("phone", phoneSourceDevice, MixFormat, initialPhoneVolume,
-                    _targetLatencyMs, _telemetry, _threadBooster, _logger);
+                    _targetLatencyMs, _safetyMarginMs, _telemetry, _threadBooster, _logger);
                 _systemChannel = new CaptureChannel("system", systemSourceDevice, MixFormat, initialSystemVolume,
-                    _targetLatencyMs, _telemetry, _threadBooster, _logger);
+                    _targetLatencyMs, _safetyMarginMs, _telemetry, _threadBooster, _logger);
 
                 _mixer = new MixingSampleProvider(MixFormat) { ReadFully = true };
                 _mixer.AddMixerInput(_phoneChannel.Output);

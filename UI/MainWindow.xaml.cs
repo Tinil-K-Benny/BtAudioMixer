@@ -32,7 +32,6 @@ namespace BtAudioMixer.UI
             SystemVolumeDown = 7
         }
 
-        private const double VolumeHotKeyStep = 0.05;
 
         private readonly FileAppLogger _logger = new();
         private readonly AudioDeviceRepository _deviceRepository;
@@ -73,7 +72,7 @@ namespace BtAudioMixer.UI
             _telemetry = new LatencyTelemetry(_logger);
             _btManager = new AudioPlaybackConnectionManager(_logger);
             _btManager.StateChanged += (_, state) => Dispatcher.Invoke(() => OnPhoneStateChanged(state));
-            _mixer = new MixerEngine(_telemetry, _threadBooster, _logger);
+            _mixer = new MixerEngine(_telemetry, _threadBooster, _logger, _config.OutputBufferMs, _config.BufferSafetyMarginMs);
             UpdatePhoneStatusDisplay();
 
             PhoneVolumeSlider.Value = _config.PhoneVolume;
@@ -91,8 +90,9 @@ namespace BtAudioMixer.UI
 
             SystemEvents.SessionEnding += (_, _) => RestoreOriginalDefaultDevice();
 
-            _meterTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(80) };
+            _meterTimer = new DispatcherTimer();
             _meterTimer.Tick += MeterTimer_Tick;
+            ApplyLiveAdvancedSettings();
 
             PreviewKeyDown += Window_PreviewKeyDown;
 
@@ -102,7 +102,14 @@ namespace BtAudioMixer.UI
                 ApplySavedAutoSwitchSetting();
                 InitializeHotKeys();
 
-                if (_config.LaunchMinimized)
+                if (Environment.GetCommandLineArgs().Contains(Program.RestartedArg))
+                {
+                    // Came back from a settings restart: show it, so it's obvious the app restarted.
+                    SettingsTab.IsSelected = true;
+                    Activate();
+                    Log("Restarted. New settings are in effect.");
+                }
+                else if (_config.LaunchMinimized)
                 {
                     Hide();
                 }
@@ -568,6 +575,13 @@ namespace BtAudioMixer.UI
                 return;
             }
 
+            if (_config.ReconnectWindowMinutes == 0) // auto-reconnect turned off in Settings → Advanced
+            {
+                Log("Phone connection dropped. Stopping the mixer (auto-reconnect is off).", LogLevel.Warning);
+                StopMixing();
+                return;
+            }
+
             // Keep mixing (PC audio carries on) and keep the default device switched, so the phone's
             // audio lands back in the mix the moment it reconnects.
             Log("Phone connection dropped. Reconnecting; PC audio keeps playing.", LogLevel.Warning);
@@ -575,7 +589,6 @@ namespace BtAudioMixer.UI
         }
 
         private System.Threading.CancellationTokenSource? _reconnectCts;
-        private static readonly TimeSpan ReconnectWindow = TimeSpan.FromMinutes(2);
 
         private void CancelReconnect()
         {
@@ -589,11 +602,12 @@ namespace BtAudioMixer.UI
             CancelReconnect();
             var cts = _reconnectCts = new System.Threading.CancellationTokenSource();
             UpdatePhoneStatusDisplay();
-            var giveUpAt = DateTime.UtcNow + ReconnectWindow;
+            var window = TimeSpan.FromMinutes(_config.ReconnectWindowMinutes);
+            var giveUpAt = DateTime.UtcNow + window;
 
             while (DateTime.UtcNow < giveUpAt)
             {
-                try { await System.Threading.Tasks.Task.Delay(3000, cts.Token); }
+                try { await System.Threading.Tasks.Task.Delay(TimeSpan.FromSeconds(_config.ReconnectIntervalSeconds), cts.Token); }
                 catch (OperationCanceledException) { return; }
 
                 try
@@ -621,7 +635,7 @@ namespace BtAudioMixer.UI
             }
 
             _reconnectCts = null;
-            Log($"Phone didn't come back within {ReconnectWindow.TotalMinutes:0} minutes. Stopping the mixer.", LogLevel.Warning);
+            Log($"Phone didn't come back within {window.TotalMinutes:0} minutes. Stopping the mixer.", LogLevel.Warning);
             if (_mixer.IsRunning) StopMixing();
             UpdatePhoneStatusDisplay();
         }
@@ -717,6 +731,7 @@ namespace BtAudioMixer.UI
                 Close();
             };
 
+            f.SetVolumeMaximum(_config.MaxVolumePercent / 100.0);
             _flyout = f;
             return f;
         }
@@ -1112,16 +1127,16 @@ namespace BtAudioMixer.UI
                     }
                     break;
                 case HotKeyAction.PhoneVolumeUp:
-                    NudgeSlider(PhoneVolumeSlider, VolumeHotKeyStep);
+                    NudgeSlider(PhoneVolumeSlider, VolumeStep);
                     break;
                 case HotKeyAction.PhoneVolumeDown:
-                    NudgeSlider(PhoneVolumeSlider, -VolumeHotKeyStep);
+                    NudgeSlider(PhoneVolumeSlider, -VolumeStep);
                     break;
                 case HotKeyAction.SystemVolumeUp:
-                    NudgeSlider(SystemVolumeSlider, VolumeHotKeyStep);
+                    NudgeSlider(SystemVolumeSlider, VolumeStep);
                     break;
                 case HotKeyAction.SystemVolumeDown:
-                    NudgeSlider(SystemVolumeSlider, -VolumeHotKeyStep);
+                    NudgeSlider(SystemVolumeSlider, -VolumeStep);
                     break;
             }
         }
@@ -1350,6 +1365,55 @@ namespace BtAudioMixer.UI
             }
         }
 
+        private double VolumeStep => _config.VolumeStepPercent / 100.0;
+
+        // ---- Settings → Advanced ----
+
+        private AdvancedSettingsWindow? _advancedWindow;
+        private AppConfiguration? _pendingRestore;
+
+        private void AdvancedSettingsButton_Click(object sender, RoutedEventArgs e)
+        {
+            if (_advancedWindow is not null) { _advancedWindow.Activate(); return; }
+            _advancedWindow = new AdvancedSettingsWindow(_config, OnAdvancedApplied, OnRestoreRequested) { Owner = this };
+            _advancedWindow.Closed += (_, _) => _advancedWindow = null;
+            _advancedWindow.Show();
+        }
+
+        private void OnAdvancedApplied(bool restart)
+        {
+            _config.Save(_logger);
+            ApplyLiveAdvancedSettings();
+            Log("Advanced settings applied.");
+            if (restart) RestartApp();
+        }
+
+        private void OnRestoreRequested(AppConfiguration restored)
+        {
+            _pendingRestore = restored; // written in OnClosing, after the teardown has saved its own state
+            RestartApp();
+        }
+
+        // Settings that can change while running. The rest (marked "Needs restart") are read once at startup.
+        private void ApplyLiveAdvancedSettings()
+        {
+            _logger.MaxLogBytes = _config.MaxLogSizeMB * 1024L * 1024L;
+            _telemetry.SummaryIntervalMs = _config.LogSummarySeconds * 1000L;
+            _meterTimer.Interval = TimeSpan.FromMilliseconds(_config.MeterRefreshMs);
+
+            double max = _config.MaxVolumePercent / 100.0;
+            PhoneVolumeSlider.Maximum = max;
+            SystemVolumeSlider.Maximum = max;
+            _flyout?.SetVolumeMaximum(max);
+        }
+
+        private void RestartApp()
+        {
+            Program.RestartRequested = true;
+            _isExiting = true;
+            Close(); // same teardown as tray Exit; Program relaunches once the app has shut down
+        }
+
         private void OnClosing()
         {
             if (_mixer.IsRunning)
@@ -1363,6 +1427,11 @@ namespace BtAudioMixer.UI
             _notifyIcon.Visible = false;
             _notifyIcon.Dispose();
             _config.Save(_logger);
+            if (_pendingRestore is not null)
+            {
+                _pendingRestore.PendingDefaultDeviceRestoreId = _config.PendingDefaultDeviceRestoreId; // keep this PC's crash-recovery marker
+                _pendingRestore.Save(_logger);
+            }
             _mixer.Dispose();
             _btManager.Dispose();
             _deviceRepository.Dispose();

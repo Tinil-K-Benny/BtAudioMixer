@@ -6,6 +6,12 @@ namespace BtAudioMixer
 {
     internal static class Program
     {
+        /// <summary>Set by Settings → Advanced; Main relaunches the exe after the app has fully shut down.</summary>
+        public static bool RestartRequested { get; set; }
+
+        /// <summary>Passed to the relaunched exe so it opens on screen (not to the tray) and the user sees it came back.</summary>
+        public const string RestartedArg = "--restarted";
+
         private const string SingleInstanceMutexName = "BtAudioMixer.SingleInstance.9f3b6e2a";
 
         [STAThread]
@@ -43,6 +49,12 @@ namespace BtAudioMixer
             var mainApp = new App();
             mainApp.InitializeComponent();
             mainApp.Run();
+
+            if (RestartRequested)
+            {
+                singleInstanceMutex.ReleaseMutex(); // or the new instance would see "already running"
+                System.Diagnostics.Process.Start(Environment.ProcessPath!, RestartedArg);
+            }
         }
 
         private static bool HasPackageIdentity()
