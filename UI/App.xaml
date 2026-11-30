@@ -316,7 +316,8 @@
                     <ControlTemplate TargetType="TabControl">
                         <DockPanel>
                             <TabPanel DockPanel.Dock="Top" IsItemsHost="True" Margin="16,6,16,0"/>
-                            <ContentPresenter ContentSource="SelectedContent"/>
+                            <!-- The name matters: WPF exposes the tab content to screen readers / UI Automation only through PART_SelectedContentHost. -->
+                            <ContentPresenter x:Name="PART_SelectedContentHost" ContentSource="SelectedContent"/>
                         </DockPanel>
                     </ControlTemplate>
                 </Setter.Value>

@@ -2,6 +2,20 @@
 
 Mix your **phone's Bluetooth audio** and your **PC's system audio** into a single stream, each with its own independent volume, and send the blend to your real Bluetooth headphones — so nothing on your phone ever mutes what's playing on your PC, and nothing on your PC ever mutes your phone.
 
+<p align="center">
+  <img src="docs/images/demo.gif" alt="Phone and PC audio both live in the mixer, each with its own level meter and volume" width="420">
+</p>
+
+**Earbuds without multipoint?** Pair them to your PC only. Your phone plays through the PC, and both mix into the same earbuds, with a volume slider and mute for each. Windows 10 (2004+) and 11, free and open source.
+
+[**Download the latest release**](https://github.com/Tinil-K-Benny/BtAudioMixer/releases/latest)
+
+<p align="center">
+  <img src="docs/images/mixer-live.png" alt="Mixer tab while mixing" width="300">
+  <img src="docs/images/settings.png" alt="Settings tab with shortcuts" width="300">
+  <img src="docs/images/advanced-settings.png" alt="Advanced settings window" width="300">
+</p>
+
 ## Table of contents
 
 - [The problem](#the-problem)
