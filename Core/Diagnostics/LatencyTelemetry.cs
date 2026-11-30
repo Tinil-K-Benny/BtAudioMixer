@@ -16,7 +16,7 @@ namespace BtAudioMixer.Core.Diagnostics
 
         // Reports arrive from the audio render thread, every 10ms while a source is silent:
         // never touch the disk per event, log one summary per interval instead.
-        private const long SummaryIntervalMs = 10_000;
+        public long SummaryIntervalMs { get; set; } = 10_000; // Settings → Advanced
 
         private readonly ConcurrentDictionary<string, ChannelState> _channels = new();
         private readonly FileAppLogger _logger;

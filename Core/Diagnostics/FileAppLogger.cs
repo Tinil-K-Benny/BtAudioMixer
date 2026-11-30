@@ -7,7 +7,7 @@ namespace BtAudioMixer.Core.Diagnostics
     {
         private const string LogDirectoryName = "BtAudioMixer";
         private const string LogFileName = "error_log.txt";
-        private const long MaxLogBytes = 5 * 1024 * 1024;
+        public long MaxLogBytes { get; set; } = 5 * 1024 * 1024; // Settings → Advanced
 
         private readonly string _logFilePath;
         private readonly object _writeLock = new();

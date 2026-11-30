@@ -11,10 +11,6 @@ namespace BtAudioMixer.Core.Capture
 {
     public sealed class CaptureChannel : IDisposable
     {
-        // The ring buffer drops its oldest audio when full, so its size is the worst-case delay it adds
-        // (clock drift between capture and output devices fills it up over time).
-        private const int RingBufferSafetyMarginMs = 15;
-
         private readonly MMDevice _device;
         private readonly LatencyTelemetry _telemetry;
         private readonly MmcssThreadBooster _threadBooster;
@@ -43,7 +39,7 @@ namespace BtAudioMixer.Core.Capture
         }
 
         public CaptureChannel(string channelId, MMDevice device, WaveFormat mixFormat, float initialVolume,
-            int targetLatencyMs, LatencyTelemetry telemetry, MmcssThreadBooster threadBooster, FileAppLogger logger)
+            int targetLatencyMs, int safetyMarginMs, LatencyTelemetry telemetry, MmcssThreadBooster threadBooster, FileAppLogger logger)
         {
             ChannelId = channelId;
             _device = device;
@@ -68,8 +64,9 @@ namespace BtAudioMixer.Core.Capture
                 _logger.LogWarning("CaptureChannel", $"Could not query device period for '{device.FriendlyName}': {ex.Message}.");
             }
 
-            // Room for one output buffer + one capture packet + jitter. Was max(40+20, 40*3) = 120 ms.
-            int ringBufferMs = targetLatencyMs + devicePeriodMs + RingBufferSafetyMarginMs;
+            // Room for one output buffer + one capture packet + jitter margin. The ring buffer drops its oldest audio
+            // when full, so its size is also the most delay clock drift between the devices can build up.
+            int ringBufferMs = targetLatencyMs + devicePeriodMs + safetyMarginMs;
             int ringBufferCapacityBytes = captureFormat.AverageBytesPerSecond * ringBufferMs / 1000;
             _ringBuffer = new SpscRingBuffer(ringBufferCapacityBytes);
 

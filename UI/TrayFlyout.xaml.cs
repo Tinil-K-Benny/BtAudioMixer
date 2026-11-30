@@ -22,6 +22,12 @@ namespace BtAudioMixer.UI
             };
         }
 
+        public void SetVolumeMaximum(double max)
+        {
+            PhoneSlider.Maximum = max;
+            SystemSlider.Maximum = max;
+        }
+
         public void Toggle()
         {
             if (IsVisible)
