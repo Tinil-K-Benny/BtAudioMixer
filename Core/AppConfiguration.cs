@@ -23,7 +23,16 @@ namespace BtAudioMixer.Core
         public string? MutePhoneHotKey { get; set; }
         public string? MuteSystemHotKey { get; set; }
         public string? StartMixerHotKey { get; set; }
+        public string? PhoneVolumeUpHotKey { get; set; }
+        public string? PhoneVolumeDownHotKey { get; set; }
+        public string? SystemVolumeUpHotKey { get; set; }
+        public string? SystemVolumeDownHotKey { get; set; }
         public string? PendingDefaultDeviceRestoreId { get; set; }
+        public bool PhoneMuted { get; set; }
+        public bool SystemMuted { get; set; }
+        public bool PlaySoundCues { get; set; } = true;
+        public bool LaunchMinimized { get; set; }
+        public bool StartWithWindows { get; set; }
 
         public static AppConfiguration Load(FileAppLogger logger)
         {

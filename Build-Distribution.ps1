@@ -1,4 +1,4 @@
-[CmdletBinding()]
+﻿[CmdletBinding()]
 param(
     [string]$OutputDir = "dist"
 )
@@ -14,8 +14,8 @@ New-Item -ItemType Directory -Force -Path $dist | Out-Null
 
 Write-Host "Publishing BtAudioMixer.exe..." -ForegroundColor Cyan
 $appDir = Join-Path $dist "App"
-dotnet publish (Join-Path $repoRoot "BtAudioMixer.csproj") -c Release -r win-x64 --self-contained true `
-    -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -o $appDir
+dotnet publish (Join-Path $repoRoot "BtAudioMixer.csproj") -c Release -r win-x64 --self-contained false `
+    -p:PublishSingleFile=true -o $appDir
 if ($LASTEXITCODE -ne 0) { throw "Publishing BtAudioMixer.csproj failed." }
 
 Write-Host "Copying SparsePackage..." -ForegroundColor Cyan
@@ -27,8 +27,8 @@ Copy-Item (Join-Path $repoRoot "SparsePackage\Unregister-SparsePackage.ps1") $sp
 Copy-Item (Join-Path $repoRoot "SparsePackage\Assets") (Join-Path $sparsePackageDst "Assets") -Recurse -Force
 
 Write-Host "Publishing BtAudioMixer.Installer.exe..." -ForegroundColor Cyan
-dotnet publish (Join-Path $repoRoot "Installer\BtAudioMixer.Installer.csproj") -c Release -r win-x64 --self-contained true `
-    -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -o $dist
+dotnet publish (Join-Path $repoRoot "Installer\BtAudioMixer.Installer.csproj") -c Release -r win-x64 --self-contained false `
+    -p:PublishSingleFile=true -o $dist
 if ($LASTEXITCODE -ne 0) { throw "Publishing BtAudioMixer.Installer.csproj failed." }
 
 Write-Host "`nDistribution folder ready: $dist" -ForegroundColor Green

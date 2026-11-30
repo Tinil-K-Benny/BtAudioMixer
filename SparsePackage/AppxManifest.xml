@@ -4,7 +4,8 @@
     xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
     xmlns:uap10="http://schemas.microsoft.com/appx/manifest/uap/windows10/10"
     xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
-    IgnorableNamespaces="uap uap10 rescap">
+    xmlns:desktop="http://schemas.microsoft.com/appx/manifest/desktop/windows10"
+    IgnorableNamespaces="uap uap10 rescap desktop">
 
   <Identity
       Name="BtAudioMixer.SparsePackage"
@@ -27,6 +28,10 @@
         MaxVersionTested="10.0.26100.0" />
   </Dependencies>
 
+  <Resources>
+    <Resource Language="en-us" />
+  </Resources>
+
   <Capabilities>
     <rescap:Capability Name="runFullTrust" />
     <DeviceCapability Name="bluetooth" />
@@ -46,6 +51,13 @@
         <uap:DefaultTile />
         <uap:SplashScreen Image="Assets\SplashScreen.png" />
       </uap:VisualElements>
+      <Extensions>
+        <!-- "Start with Windows". A Run-key entry would be redirected into the package's private registry
+             copy and never seen by Windows, so packaged apps use a startup task instead. -->
+        <desktop:Extension Category="windows.startupTask" Executable="BtAudioMixer.exe" EntryPoint="Windows.FullTrustApplication">
+          <desktop:StartupTask TaskId="BtAudioMixerStartup" Enabled="false" DisplayName="Bluetooth Audio Mixer" />
+        </desktop:Extension>
+      </Extensions>
     </Application>
   </Applications>
 

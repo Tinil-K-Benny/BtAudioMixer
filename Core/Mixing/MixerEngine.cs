@@ -38,7 +38,7 @@ namespace BtAudioMixer.Core.Mixing
         public float PhonePeakLevel => _phoneChannel?.PeakLevel ?? 0f;
         public float SystemPeakLevel => _systemChannel?.PeakLevel ?? 0f;
 
-        public MixerEngine(LatencyTelemetry telemetry, MmcssThreadBooster threadBooster, FileAppLogger logger, int targetLatencyMs = 40)
+        public MixerEngine(LatencyTelemetry telemetry, MmcssThreadBooster threadBooster, FileAppLogger logger, int targetLatencyMs = 30) // ponytail: fixed knob; raise if you hear crackles
         {
             _telemetry = telemetry;
             _threadBooster = threadBooster;

@@ -9,9 +9,9 @@ namespace BtAudioMixer.Core.Platform
             var policyConfig = (IPolicyConfig)new PolicyConfigClient();
             try
             {
-                policyConfig.SetDefaultEndpoint(deviceId, ERole.eConsole);
-                policyConfig.SetDefaultEndpoint(deviceId, ERole.eMultimedia);
-                policyConfig.SetDefaultEndpoint(deviceId, ERole.eCommunications);
+                Marshal.ThrowExceptionForHR(policyConfig.SetDefaultEndpoint(deviceId, ERole.eConsole));
+                Marshal.ThrowExceptionForHR(policyConfig.SetDefaultEndpoint(deviceId, ERole.eMultimedia));
+                Marshal.ThrowExceptionForHR(policyConfig.SetDefaultEndpoint(deviceId, ERole.eCommunications));
             }
             finally
             {

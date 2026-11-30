@@ -7,6 +7,7 @@ namespace BtAudioMixer.Core.Diagnostics
     {
         private const string LogDirectoryName = "BtAudioMixer";
         private const string LogFileName = "error_log.txt";
+        private const long MaxLogBytes = 5 * 1024 * 1024;
 
         private readonly string _logFilePath;
         private readonly object _writeLock = new();
@@ -44,6 +45,12 @@ namespace BtAudioMixer.Core.Diagnostics
             {
                 try
                 {
+                    var info = new FileInfo(_logFilePath);
+                    if (info.Exists && info.Length > MaxLogBytes)
+                    {
+                        File.Move(_logFilePath, _logFilePath + ".old", overwrite: true); // keep one previous file, ~10 MB max total
+                    }
+
                     File.AppendAllText(_logFilePath, line + Environment.NewLine);
                 }
                 catch
